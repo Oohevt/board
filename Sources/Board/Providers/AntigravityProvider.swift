@@ -1,0 +1,556 @@
+import Darwin
+import Foundation
+
+struct AntigravityProvider: QuotaProvider {
+    let id: ProviderID = .antigravity
+
+    func fetch(cached: ProviderCardSnapshot?) async -> ProviderCardSnapshot {
+        let now = Date()
+
+        // Tier 1: Official `agy usage --json` CLI (works even when Antigravity.app is closed)
+        if let cliBinary = Self.findAgyBinary(),
+           let snapshot = await fetchViaAgyCLI(binary: cliBinary, now: now)
+        {
+            return snapshot
+        }
+
+        // Tier 2: Running Antigravity.app local language_server daemon
+        if let snapshot = await fetchViaLocalDaemon(now: now) {
+            return snapshot
+        }
+
+        // Tier 3: Cached snapshot (dimmed, non-disruptive)
+        if let cached, !cached.rows.isEmpty {
+            return ProviderCardSnapshot(
+                providerID: .antigravity,
+                planTier: cached.planTier,
+                rows: cached.rows,
+                extraMetrics: cached.extraMetrics,
+                sourceLabel: cached.sourceLabel,
+                fetchedAt: cached.fetchedAt,
+                health: .cached(reason: "未运行")
+            )
+        }
+
+        return ProviderCardSnapshot(
+            providerID: .antigravity,
+            planTier: nil,
+            rows: [],
+            extraMetrics: [],
+            sourceLabel: nil,
+            fetchedAt: now,
+            health: .unauthenticated(title: "Antigravity 未运行", detail: "打开桌面端或安装 agy CLI")
+        )
+    }
+
+    // MARK: - Tier 1: agy CLI
+
+    static func findAgyBinary() -> String? {
+        let home = NSHomeDirectory()
+        var candidates = [
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy",
+            "\(home)/.local/bin/agy",
+            "\(home)/.gemini/antigravity/bin/agy",
+            "\(home)/Library/Application Support/Antigravity/bin/agy"
+        ]
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in envPath.split(separator: ":") {
+                candidates.append("\(dir)/agy")
+            }
+        }
+        for path in candidates {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return nil
+    }
+
+    private func fetchViaAgyCLI(binary: String, now: Date) async -> ProviderCardSnapshot? {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("board-agy-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Prevent agy from launching an interactive browser login if signed out
+        let stubPath = tempDir.appendingPathComponent("open").path
+        FileManager.default.createFile(
+            atPath: stubPath,
+            contents: Data("#!/bin/sh\nexit 1\n".utf8),
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        guard let output = await runSubprocess(
+            binary: binary,
+            arguments: ["usage", "--json"],
+            workingDir: tempDir,
+            stubDir: tempDir.path,
+            timeout: 12
+        ) else {
+            return nil
+        }
+
+        return parseQuotaSummaryJSON(output, sourceLabel: "agy CLI", now: now)
+    }
+
+    private func runSubprocess(
+        binary: String,
+        arguments: [String],
+        workingDir: URL,
+        stubDir: String,
+        timeout: TimeInterval
+    ) async -> Data? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: binary)
+                process.arguments = arguments
+                process.currentDirectoryURL = workingDir
+
+                var env = ProcessInfo.processInfo.environment
+                env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+                env["PATH"] = "\(stubDir):\(env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")"
+                env["BROWSER"] = "\(stubDir)/open"
+                process.environment = env
+
+                let stdoutPipe = Pipe()
+                process.standardOutput = stdoutPipe
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+                timer.schedule(deadline: .now() + timeout)
+                timer.setEventHandler {
+                    if process.isRunning {
+                        process.terminate()
+                    }
+                }
+                timer.resume()
+
+                let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                timer.cancel()
+
+                guard process.terminationStatus == 0, !data.isEmpty else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: data)
+            }
+        }
+    }
+
+    // MARK: - Tier 2: Local Antigravity Daemon
+
+    private func fetchViaLocalDaemon(now: Date) async -> ProviderCardSnapshot? {
+        let daemonDir = URL(fileURLWithPath: "\(NSHomeDirectory())/.gemini/antigravity/daemon", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: daemonDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        let hubFiles = files
+            .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("hub_") }
+            .sorted { lhs, rhs in
+                let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d1 > d2
+            }
+
+        let session = LocalLoopbackSession.make()
+
+        for file in hubFiles {
+            guard let data = try? Data(contentsOf: file),
+                  let hub = try? JSONDecoder().decode(AntigravityHubFile.self, from: data)
+            else {
+                continue
+            }
+            if let pid = hub.pid, pid > 0, kill(pid_t(pid), 0) != 0, errno == ESRCH {
+                continue
+            }
+
+            let endpoints: [(String, Int)] = [
+                hub.httpPort.map { ("http", $0) },
+                hub.httpsPort.map { ("https", $0) }
+            ].compactMap { $0 }
+
+            for (scheme, port) in endpoints {
+                let statusData = await postDaemonRPC(
+                    session: session,
+                    scheme: scheme,
+                    port: port,
+                    path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+                    csrfToken: hub.csrfToken
+                )
+                let summaryData = await postDaemonRPC(
+                    session: session,
+                    scheme: scheme,
+                    port: port,
+                    path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+                    csrfToken: hub.csrfToken
+                )
+
+                let planTier = statusData.flatMap(parsePlanTierFromUserStatus)
+
+                if let summaryData,
+                   let parsed = parseQuotaSummaryJSON(
+                       summaryData,
+                       fallbackPlanTier: planTier,
+                       sourceLabel: "Antigravity 桌面端",
+                       now: now
+                   )
+                {
+                    return parsed
+                }
+
+                if let statusData,
+                   let parsed = parseUserStatusJSON(statusData, sourceLabel: "Antigravity 桌面端", now: now)
+                {
+                    return parsed
+                }
+            }
+        }
+        return nil
+    }
+
+    private func postDaemonRPC(
+        session: URLSession,
+        scheme: String,
+        port: Int,
+        path: String,
+        csrfToken: String?
+    ) async -> Data? {
+        guard let url = URL(string: "\(scheme)://127.0.0.1:\(port)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+        if let csrfToken, !csrfToken.isEmpty {
+            req.setValue(csrfToken, forHTTPHeaderField: "X-Codeium-Csrf-Token")
+        }
+        let body: [String: Any] = [
+            "metadata": [
+                "ideName": "antigravity",
+                "extensionName": "antigravity",
+                "locale": "en"
+            ]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        do {
+            let (respData, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return respData
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Parsers
+
+    private func parsePlanTierFromUserStatus(_ data: Data) -> String? {
+        guard let decoded = try? JSONDecoder().decode(AGUserStatusResponse.self, from: data) else {
+            return nil
+        }
+        let planRaw = decoded.userStatus?.userTier?.name
+            ?? decoded.userStatus?.planStatus?.planInfo?.planDisplayName
+            ?? decoded.userStatus?.planStatus?.planInfo?.displayName
+            ?? decoded.userStatus?.planStatus?.planInfo?.planName
+        return BoardHTTP.formatPlanName(planRaw)
+    }
+
+    private func parseQuotaSummaryJSON(
+        _ data: Data,
+        fallbackPlanTier: String? = nil,
+        sourceLabel: String,
+        now: Date
+    ) -> ProviderCardSnapshot? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let report = try? decoder.decode(AgyCLIReport.self, from: data) else {
+            return nil
+        }
+        let payload = report.command?.data ?? report.response ?? report.summary ?? AgyQuotaPayload(groups: report.groups)
+        guard let groups = payload.groups, !groups.isEmpty else { return nil }
+
+        // Prefer Gemini group buckets (5h + 7d); fall back to all groups if Gemini group isn't present.
+        let geminiGroups = groups.filter { group in
+            let raw = "\(group.displayName ?? "") \(group.name ?? "")".lowercased()
+            return raw.contains("gemini")
+        }
+        let targetGroups = geminiGroups.isEmpty ? groups : geminiGroups
+
+        var rowsWithOrder: [(Int, QuotaRow)] = []
+        for group in targetGroups {
+            let groupName = shortGroupName(group.displayName ?? group.name ?? "")
+            for bucket in group.buckets ?? [] {
+                if bucket.disabled == true { continue }
+                let resolvedFraction: Double? = bucket.remainingFraction ?? bucket.remaining?.remainingFraction
+                guard let fraction = resolvedFraction else { continue }
+                let rawBucket = bucket.window ?? bucket.displayName ?? bucket.name ?? bucket.bucketId ?? bucket.id ?? ""
+                let bucketLabel = shortBucketName(rawBucket)
+                let label: String
+                if !groupName.isEmpty && !bucketLabel.lowercased().contains(groupName.lowercased()) {
+                    label = "\(groupName) · \(bucketLabel)"
+                } else {
+                    label = bucketLabel.isEmpty ? groupName : bucketLabel
+                }
+                let sortOrder: Int
+                if bucketLabel == "5h" {
+                    sortOrder = 0
+                } else if bucketLabel == "7d" {
+                    sortOrder = 1
+                } else {
+                    sortOrder = 2
+                }
+                let id = "agy-\(bucket.bucketId ?? bucket.id ?? label)"
+                rowsWithOrder.append((sortOrder, QuotaRow(
+                    id: id,
+                    label: label,
+                    remainingPercent: fraction * 100.0,
+                    resetAt: ISO8601Parser.parse(bucket.resetTime)
+                )))
+            }
+        }
+
+        let rows = rowsWithOrder.sorted { $0.0 < $1.0 }.map(\.1)
+        guard !rows.isEmpty else { return nil }
+        let resolvedPlan = BoardHTTP.formatPlanName(report.planName ?? report.accountPlan) ?? fallbackPlanTier
+        return ProviderCardSnapshot(
+            providerID: .antigravity,
+            planTier: resolvedPlan,
+            rows: rows,
+            extraMetrics: [],
+            sourceLabel: sourceLabel,
+            fetchedAt: now,
+            health: .live
+        )
+    }
+
+    private func parseUserStatusJSON(_ data: Data, sourceLabel: String, now: Date) -> ProviderCardSnapshot? {
+        guard let decoded = try? JSONDecoder().decode(AGUserStatusResponse.self, from: data) else {
+            return nil
+        }
+        let configs = decoded.userStatus?.cascadeModelConfigData?.clientModelConfigs
+            ?? decoded.clientModelConfigs
+            ?? []
+        guard !configs.isEmpty else { return nil }
+
+        struct PoolBest {
+            let label: String
+            let fraction: Double
+            let resetAt: Date?
+        }
+
+        var pools: [String: PoolBest] = [:]
+        for config in configs {
+            guard let fraction = config.quotaInfo?.remainingFraction else { continue }
+            let rawText = "\(config.modelOrAlias?.model ?? "") \(config.label ?? "")".lowercased()
+            let poolKey: String
+            let poolLabel: String
+            if rawText.contains("gemini") && rawText.contains("flash") {
+                poolKey = "gemini-flash"
+                poolLabel = "Gemini Flash"
+            } else if rawText.contains("gemini") {
+                poolKey = "gemini"
+                poolLabel = "Gemini"
+            } else if rawText.contains("claude") {
+                poolKey = "claude"
+                poolLabel = "Claude"
+            } else if rawText.contains("gpt") || rawText.contains("openai") {
+                poolKey = "gpt"
+                poolLabel = "GPT"
+            } else {
+                continue
+            }
+
+            let reset = ISO8601Parser.parse(config.quotaInfo?.resetTime)
+            if let existing = pools[poolKey] {
+                if fraction < existing.fraction {
+                    pools[poolKey] = PoolBest(label: poolLabel, fraction: fraction, resetAt: reset)
+                }
+            } else {
+                pools[poolKey] = PoolBest(label: poolLabel, fraction: fraction, resetAt: reset)
+            }
+        }
+
+        let orderedKeys = ["gemini", "gemini-flash", "claude", "gpt"]
+        let rows = orderedKeys.compactMap { key -> QuotaRow? in
+            guard let best = pools[key] else { return nil }
+            return QuotaRow(
+                id: "agy-\(key)",
+                label: best.label,
+                remainingPercent: best.fraction * 100.0,
+                resetAt: best.resetAt
+            )
+        }
+
+        guard !rows.isEmpty else { return nil }
+        let planRaw = decoded.userStatus?.userTier?.name
+            ?? decoded.userStatus?.planStatus?.planInfo?.planDisplayName
+            ?? decoded.userStatus?.planStatus?.planInfo?.displayName
+            ?? decoded.userStatus?.planStatus?.planInfo?.planName
+        return ProviderCardSnapshot(
+            providerID: .antigravity,
+            planTier: BoardHTTP.formatPlanName(planRaw),
+            rows: rows,
+            extraMetrics: [],
+            sourceLabel: sourceLabel,
+            fetchedAt: now,
+            health: .live
+        )
+    }
+
+    private func shortGroupName(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("gemini") { return "Gemini" }
+        if lower.contains("claude") || lower.contains("3p") || lower.contains("third") { return "Claude/GPT" }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func shortBucketName(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("5h") || lower.contains("5-hour") || lower.contains("five") || lower.contains("session") {
+            return "5h"
+        }
+        if lower.contains("7d") || lower.contains("week") {
+            return "7d"
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private final class LocalLoopbackSession: NSObject, URLSessionDelegate, Sendable {
+    static func make() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4
+        config.timeoutIntervalForResource = 5
+        return URLSession(configuration: config, delegate: LocalLoopbackSession(), delegateQueue: nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let host = challenge.protectionSpace.host
+        if (host == "127.0.0.1" || host == "localhost"),
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+}
+
+private struct AntigravityHubFile: Decodable {
+    let pid: Int?
+    let httpPort: Int?
+    let httpsPort: Int?
+    let csrfToken: String?
+}
+
+private struct AgyCLIReport: Decodable {
+    let status: String?
+    let planName: String?
+    let accountPlan: String?
+    let command: Command?
+    let response: AgyQuotaPayload?
+    let summary: AgyQuotaPayload?
+    let groups: [AgyQuotaGroup]?
+
+    struct Command: Decodable {
+        let name: String?
+        let data: AgyQuotaPayload?
+    }
+}
+
+private struct AgyQuotaPayload: Decodable {
+    let groups: [AgyQuotaGroup]?
+}
+
+private struct AgyQuotaGroup: Decodable {
+    let displayName: String?
+    let name: String?
+    let buckets: [AgyQuotaBucket]?
+}
+
+private struct AgyQuotaBucket: Decodable {
+    let bucketId: String?
+    let id: String?
+    let displayName: String?
+    let name: String?
+    let disabled: Bool?
+    let remainingFraction: Double?
+    let remaining: AgyRemaining?
+    let resetTime: String?
+    let window: String?
+
+    struct AgyRemaining: Decodable {
+        let remainingFraction: Double?
+    }
+}
+
+private struct AGUserStatusResponse: Decodable {
+    let userStatus: AGUserStatus?
+    let clientModelConfigs: [AGModelConfig]?
+}
+
+private struct AGUserStatus: Decodable {
+    let userTier: AGUserTier?
+    let planStatus: AGPlanStatus?
+    let cascadeModelConfigData: AGModelConfigData?
+}
+
+private struct AGUserTier: Decodable {
+    let name: String?
+}
+
+private struct AGPlanStatus: Decodable {
+    let planInfo: AGPlanInfo?
+}
+
+private struct AGPlanInfo: Decodable {
+    let planName: String?
+    let planDisplayName: String?
+    let displayName: String?
+}
+
+private struct AGModelConfigData: Decodable {
+    let clientModelConfigs: [AGModelConfig]?
+}
+
+private struct AGModelConfig: Decodable {
+    let label: String?
+    let modelOrAlias: AGModelAlias?
+    let quotaInfo: AGQuotaInfo?
+}
+
+private struct AGModelAlias: Decodable {
+    let model: String?
+}
+
+private struct AGQuotaInfo: Decodable {
+    let remainingFraction: Double?
+    let resetTime: String?
+}

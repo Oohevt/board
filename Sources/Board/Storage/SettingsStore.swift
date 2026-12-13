@@ -1,0 +1,140 @@
+import Foundation
+import Observation
+import ServiceManagement
+
+enum RefreshIntervalOption: Int, CaseIterable, Identifiable {
+    case twoMinutes = 120
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+    case manual = 0
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .twoMinutes: "2m"
+        case .fiveMinutes: "5m"
+        case .fifteenMinutes: "15m"
+        case .manual: "手动"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class SettingsStore {
+    private let defaults = UserDefaults.standard
+
+    private enum Keys {
+        static let providerOrder = "board.providerOrder"
+        static let hiddenProviders = "board.hiddenProviders"
+        static let refreshInterval = "board.refreshIntervalSeconds"
+        static let lowThreshold = "board.lowQuotaThreshold"
+    }
+
+    var providerOrder: [ProviderID] {
+        didSet {
+            defaults.set(providerOrder.map(\.rawValue), forKey: Keys.providerOrder)
+        }
+    }
+
+    var hiddenProviders: Set<ProviderID> {
+        didSet {
+            defaults.set(hiddenProviders.map(\.rawValue), forKey: Keys.hiddenProviders)
+        }
+    }
+
+    var refreshInterval: RefreshIntervalOption {
+        didSet {
+            defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+        }
+    }
+
+    var lowQuotaThreshold: Double {
+        didSet {
+            defaults.set(lowQuotaThreshold, forKey: Keys.lowThreshold)
+        }
+    }
+
+    var launchAtLogin: Bool = false
+    var launchAtLoginError: String?
+
+    init() {
+        let savedOrder = (defaults.stringArray(forKey: Keys.providerOrder) ?? [])
+            .compactMap(ProviderID.init(rawValue:))
+        var merged = savedOrder
+        for id in ProviderID.allCases where !merged.contains(id) {
+            merged.append(id)
+        }
+        self.providerOrder = merged
+
+        let savedHidden = (defaults.stringArray(forKey: Keys.hiddenProviders) ?? [])
+            .compactMap(ProviderID.init(rawValue:))
+        self.hiddenProviders = Set(savedHidden)
+
+        if defaults.object(forKey: Keys.refreshInterval) != nil,
+           let option = RefreshIntervalOption(rawValue: defaults.integer(forKey: Keys.refreshInterval))
+        {
+            self.refreshInterval = option
+        } else {
+            self.refreshInterval = .fiveMinutes
+        }
+
+        let savedThreshold = defaults.double(forKey: Keys.lowThreshold)
+        self.lowQuotaThreshold = savedThreshold > 0 ? savedThreshold : 15
+
+        self.launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    var visibleProviders: [ProviderID] {
+        providerOrder.filter { !hiddenProviders.contains($0) }
+    }
+
+    func isVisible(_ id: ProviderID) -> Bool {
+        !hiddenProviders.contains(id)
+    }
+
+    func setVisible(_ id: ProviderID, visible: Bool) {
+        if visible {
+            hiddenProviders.remove(id)
+        } else {
+            hiddenProviders.insert(id)
+        }
+    }
+
+    func moveProvider(from source: IndexSet, to destination: Int) {
+        var next = providerOrder
+        let moving = source.sorted().map { next[$0] }
+        for idx in source.sorted(by: >) {
+            next.remove(at: idx)
+        }
+        let adjusted = destination - source.filter { $0 < destination }.count
+        next.insert(contentsOf: moving, at: max(0, min(adjusted, next.count)))
+        providerOrder = next
+    }
+
+    func moveProviderUp(_ id: ProviderID) {
+        guard let idx = providerOrder.firstIndex(of: id), idx > 0 else { return }
+        providerOrder.swapAt(idx, idx - 1)
+    }
+
+    func moveProviderDown(_ id: ProviderID) {
+        guard let idx = providerOrder.firstIndex(of: id), idx < providerOrder.count - 1 else { return }
+        providerOrder.swapAt(idx, idx + 1)
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        } catch {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            launchAtLoginError = "打包为 .app 后即可启用开机自启"
+        }
+    }
+}
