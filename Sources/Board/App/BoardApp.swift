@@ -98,9 +98,10 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         effectView.material = .popover
         effectView.blendingMode = .behindWindow
         effectView.state = .active
+        effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cornerRadius)
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = cornerRadius
-        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.cornerCurve = .circular
         effectView.layer?.masksToBounds = true
         effectView.autoresizingMask = [.width, .height]
 
@@ -127,6 +128,27 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         panel.contentView = effectView
         self.popoverPanel = panel
         self.hostingView = hosting
+    }
+
+    private static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2 + 2
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.clear.setFill()
+            rect.fill()
+            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+            NSColor.black.setFill()
+            path.fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(
+            top: cornerRadius,
+            left: cornerRadius,
+            bottom: cornerRadius,
+            right: cornerRadius
+        )
+        image.resizingMode = .stretch
+        return image
     }
 
     @objc private func togglePopover(_ sender: Any?) {

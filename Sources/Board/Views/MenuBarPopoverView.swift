@@ -60,9 +60,9 @@ struct MenuBarPopoverView: View {
         } action: { newHeight in
             onContentHeightChange(newHeight)
         }
-        .clipShape(RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular))
         .overlay(
-            RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular)
                 .strokeBorder(outerBorderColor, lineWidth: 0.5)
                 .allowsHitTesting(false)
         )
@@ -70,15 +70,18 @@ struct MenuBarPopoverView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            if state.isRefreshing {
-                Text("刷新中…")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            } else if let updated = state.lastUpdatedAt {
-                Text("更新于 \(DurationFormatter.relativeAge(since: updated, now: state.now))")
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
+            Group {
+                if state.isRefreshing {
+                    Text("刷新中…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                } else if let updated = state.lastUpdatedAt {
+                    Text("更新于 \(DurationFormatter.relativeAge(since: updated, now: state.now))")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
+            .lineLimit(1)
 
             Spacer()
 
@@ -87,13 +90,7 @@ struct MenuBarPopoverView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .regular))
-                    .rotationEffect(.degrees(state.isRefreshing ? 360 : 0))
-                    .animation(
-                        state.isRefreshing
-                            ? .linear(duration: 0.85).repeatForever(autoreverses: false)
-                            : .default,
-                        value: state.isRefreshing
-                    )
+                    .symbolEffect(.rotate, options: .repeating, isActive: state.isRefreshing)
             }
             .buttonStyle(HoverIconButtonStyle())
             .disabled(state.isRefreshing)
@@ -108,6 +105,7 @@ struct MenuBarPopoverView: View {
             .buttonStyle(HoverIconButtonStyle())
             .help("偏好设置")
         }
+        .frame(height: 26)
     }
 }
 
