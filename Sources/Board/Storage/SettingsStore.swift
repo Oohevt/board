@@ -30,6 +30,7 @@ final class SettingsStore {
         static let hiddenProviders = "board.hiddenProviders"
         static let refreshInterval = "board.refreshIntervalSeconds"
         static let lowThreshold = "board.lowQuotaThreshold"
+        static let toggleHotKey = "board.toggleHotKey"
     }
 
     var providerOrder: [ProviderID] {
@@ -55,6 +56,19 @@ final class SettingsStore {
             defaults.set(lowQuotaThreshold, forKey: Keys.lowThreshold)
         }
     }
+
+    var toggleHotKey: HotKeyShortcut? {
+        didSet {
+            if let toggleHotKey, let data = try? JSONEncoder().encode(toggleHotKey) {
+                defaults.set(data, forKey: Keys.toggleHotKey)
+            } else {
+                defaults.removeObject(forKey: Keys.toggleHotKey)
+            }
+        }
+    }
+
+    var isRecordingHotKey: Bool = false
+    var hotKeyError: String?
 
     var launchAtLogin: Bool = false
     var launchAtLoginError: String?
@@ -82,6 +96,15 @@ final class SettingsStore {
 
         let savedThreshold = defaults.double(forKey: Keys.lowThreshold)
         self.lowQuotaThreshold = savedThreshold > 0 ? savedThreshold : 15
+
+        if let data = defaults.data(forKey: Keys.toggleHotKey),
+           let decoded = try? JSONDecoder().decode(HotKeyShortcut.self, from: data),
+           decoded.isValid
+        {
+            self.toggleHotKey = decoded
+        } else {
+            self.toggleHotKey = nil
+        }
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }

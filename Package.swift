@@ -19,6 +19,7 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement")
             ]

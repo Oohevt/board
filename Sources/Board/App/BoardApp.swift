@@ -16,11 +16,13 @@ struct BoardApp: App {
 @MainActor
 final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var state: AppState!
+    private let hotKeyManager = GlobalHotKeyManager()
     private var statusItem: NSStatusItem?
     private var alertDotView: NSView?
     private var popoverPanel: FloatingPopoverPanel?
     private var hostingView: NSHostingView<MenuBarPopoverView>?
     private var settingsWindow: NSWindow?
+    private var previousFrontmostApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var lastContentHeight: CGFloat = 340
@@ -29,13 +31,18 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         state = AppState()
+        hotKeyManager.onTrigger = { [weak self] in
+            self?.togglePopoverFromHotKey()
+        }
         setupStatusItem()
         setupPopoverPanel()
         observeLowQuotaState()
+        observeHotKeySettings()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         removeEventMonitors()
+        hotKeyManager.teardown()
     }
 
     // MARK: - Menu Bar Status Item
@@ -62,14 +69,39 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func observeLowQuotaState() {
-        withObservationTracking {
-            let hasAlert = state.hasLowQuota
-            alertDotView?.isHidden = !hasAlert
-            statusItem?.button?.toolTip = hasAlert ? "Board · 存在低额度提醒" : "Board"
+        let hasAlert = withObservationTracking {
+            state.hasLowQuota
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.observeLowQuotaState()
             }
+        }
+        alertDotView?.isHidden = !hasAlert
+        updateStatusToolTip()
+    }
+
+    private func observeHotKeySettings() {
+        let (shortcut, isRecording) = withObservationTracking {
+            (state.settings.toggleHotKey, state.settings.isRecordingHotKey)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observeHotKeySettings()
+            }
+        }
+        _ = hotKeyManager.setPaused(isRecording)
+        let error = hotKeyManager.update(shortcut: shortcut)
+        if state.settings.hotKeyError != error {
+            state.settings.hotKeyError = error
+        }
+        updateStatusToolTip()
+    }
+
+    private func updateStatusToolTip() {
+        let base = state.hasLowQuota ? "Board · 存在低额度提醒" : "Board"
+        if let shortcut = state.settings.toggleHotKey {
+            statusItem?.button?.toolTip = "\(base) (\(shortcut.displayString))"
+        } else {
+            statusItem?.button?.toolTip = base
         }
     }
 
@@ -154,14 +186,29 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func togglePopover(_ sender: Any?) {
         guard let panel = popoverPanel else { return }
         if panel.isVisible {
-            closePopover()
+            closePopover(restorePreviousApp: false)
         } else if Date().timeIntervalSince(lastClosedAt) > 0.22 {
+            showPopover()
+        }
+    }
+
+    private func togglePopoverFromHotKey() {
+        guard let panel = popoverPanel else { return }
+        if panel.isVisible {
+            closePopover(restorePreviousApp: true)
+        } else {
             showPopover()
         }
     }
 
     private func showPopover() {
         guard let panel = popoverPanel else { return }
+
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        {
+            previousFrontmostApp = frontmost
+        }
 
         if let hosting = hostingView {
             hosting.layoutSubtreeIfNeeded()
@@ -178,7 +225,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         installEventMonitors()
     }
 
-    private func closePopover() {
+    private func closePopover(restorePreviousApp: Bool = false) {
         guard popoverPanel?.isVisible == true else {
             removeEventMonitors()
             return
@@ -186,6 +233,14 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         lastClosedAt = Date()
         popoverPanel?.orderOut(nil)
         removeEventMonitors()
+
+        if restorePreviousApp,
+           settingsWindow?.isVisible != true,
+           let previousApp = previousFrontmostApp
+        {
+            previousFrontmostApp = nil
+            previousApp.activate()
+        }
     }
 
     private func updatePanelHeight(_ height: CGFloat) {
@@ -234,7 +289,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
-                self?.closePopover()
+                self?.closePopover(restorePreviousApp: true)
                 return nil
             }
             return event
@@ -276,7 +331,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 460, height: 376))
+        window.setContentSize(NSSize(width: 460, height: 430))
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

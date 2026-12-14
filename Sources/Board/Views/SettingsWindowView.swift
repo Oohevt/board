@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 private enum SettingsTab: String, CaseIterable, Identifiable {
@@ -34,6 +35,7 @@ struct SettingsWindowView: View {
     @State private var manualCookieDraft: String = ""
     @State private var hasStoredCookie: Bool = false
     @State private var cookieFeedback: String?
+    @State private var hotKeyValidationMessage: String?
 
     private var accentColor: Color {
         BoardPalette.accent(for: colorScheme)
@@ -74,11 +76,21 @@ struct SettingsWindowView: View {
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
         }
-        .frame(width: 460, height: 376)
+        .frame(width: 460, height: 430)
         .tint(accentColor)
         .background(.thickMaterial)
         .onAppear {
             hasStoredCookie = KeychainStore.read(.cursorManualCookie) != nil
+        }
+        .onChange(of: selectedTab) { _, newTab in
+            if newTab != .general && state.settings.isRecordingHotKey {
+                state.settings.isRecordingHotKey = false
+                hotKeyValidationMessage = nil
+            }
+        }
+        .onDisappear {
+            state.settings.isRecordingHotKey = false
+            hotKeyValidationMessage = nil
         }
     }
 
@@ -212,6 +224,47 @@ struct SettingsWindowView: View {
     private var generalPage: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("呼出看板快捷键")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(
+                                state.settings.isRecordingHotKey
+                                    ? "按下组合键，Esc 取消，⌫ 清除"
+                                    : "任意界面快速打开或收起看板"
+                            )
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HotKeyRecorderButton(
+                            shortcut: Binding(
+                                get: { state.settings.toggleHotKey },
+                                set: { state.settings.toggleHotKey = $0 }
+                            ),
+                            isRecording: Binding(
+                                get: { state.settings.isRecordingHotKey },
+                                set: { state.settings.isRecordingHotKey = $0 }
+                            ),
+                            validationMessage: $hotKeyValidationMessage,
+                            accentColor: accentColor
+                        )
+                    }
+                    if let message = hotKeyValidationMessage ?? state.settings.hotKeyError {
+                        Text(message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(BoardPalette.low(for: colorScheme))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                Rectangle()
+                    .fill(subtleBorder)
+                    .frame(height: 0.5)
+                    .padding(.leading, 14)
+
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("自动刷新频率")
@@ -488,5 +541,175 @@ private struct SegmentedPill<Option: Hashable>: View {
                 .fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
         )
         .fixedSize()
+    }
+}
+
+private struct HotKeyRecorderButton: View {
+    @Binding var shortcut: HotKeyShortcut?
+    @Binding var isRecording: Bool
+    @Binding var validationMessage: String?
+    let accentColor: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var liveModifiers: UInt32 = 0
+    @State private var keyMonitor: Any?
+    @State private var isHoveringClear: Bool = false
+
+    private var pillBackground: Color {
+        if isRecording {
+            return accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        }
+        return colorScheme == .dark
+            ? Color.black.opacity(0.24)
+            : Color.black.opacity(0.055)
+    }
+
+    private var borderColor: Color {
+        if isRecording {
+            return accentColor.opacity(0.85)
+        }
+        return colorScheme == .dark
+            ? Color.white.opacity(0.08)
+            : Color.black.opacity(0.06)
+    }
+
+    private var displayTitle: String {
+        if isRecording {
+            if liveModifiers != 0 {
+                return HotKeyShortcut.modifierSymbols(for: liveModifiers) + "…"
+            }
+            return "按下快捷键…"
+        }
+        return shortcut?.displayString ?? "点击设置"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                toggleRecording()
+            } label: {
+                Text(displayTitle)
+                    .font(.system(size: 11.5, weight: (isRecording || shortcut != nil) ? .semibold : .regular))
+                    .foregroundStyle(
+                        isRecording
+                            ? accentColor
+                            : (shortcut != nil ? .primary : .secondary)
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, 10)
+                    .padding(.trailing, (!isRecording && shortcut != nil) ? 4 : 10)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+
+            if !isRecording, shortcut != nil {
+                Button {
+                    shortcut = nil
+                    validationMessage = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(isHoveringClear ? .primary : .secondary)
+                        .padding(.trailing, 7)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.plain)
+                .help("清除快捷键")
+                .onHover { isHoveringClear = $0 }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(pillBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isRecording ? 1 : 0.5)
+        )
+        .fixedSize()
+        .onChange(of: isRecording) { _, recording in
+            if recording {
+                startMonitoring()
+            } else {
+                stopMonitoring()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if isRecording {
+                cancelRecording()
+            }
+        }
+        .onDisappear {
+            stopMonitoring()
+            if isRecording {
+                isRecording = false
+            }
+        }
+    }
+
+    private func toggleRecording() {
+        if isRecording {
+            cancelRecording()
+        } else {
+            validationMessage = nil
+            liveModifiers = 0
+            isRecording = true
+        }
+    }
+
+    private func cancelRecording() {
+        isRecording = false
+        liveModifiers = 0
+        validationMessage = nil
+    }
+
+    private func startMonitoring() {
+        stopMonitoring()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            guard isRecording else { return event }
+
+            if event.type == .flagsChanged {
+                liveModifiers = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
+                return event
+            }
+
+            let keyCode = UInt32(event.keyCode)
+            let modifiers = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
+
+            if HotKeyShortcut.isModifierOnlyKeyCode(keyCode) {
+                return nil
+            }
+
+            if keyCode == UInt32(kVK_Escape) && modifiers == 0 {
+                cancelRecording()
+                return nil
+            }
+
+            if (keyCode == UInt32(kVK_Delete) || keyCode == UInt32(kVK_ForwardDelete)) && modifiers == 0 {
+                shortcut = nil
+                cancelRecording()
+                return nil
+            }
+
+            let candidate = HotKeyShortcut(keyCode: keyCode, modifiers: modifiers)
+            if candidate.isValid {
+                shortcut = candidate
+                validationMessage = nil
+                liveModifiers = 0
+                isRecording = false
+            } else {
+                validationMessage = "请搭配 ⌘ / ⌥ / ⌃ 修饰键或使用功能键"
+            }
+            return nil
+        }
+    }
+
+    private func stopMonitoring() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        liveModifiers = 0
     }
 }
