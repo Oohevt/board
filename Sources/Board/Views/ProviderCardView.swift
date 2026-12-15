@@ -5,17 +5,31 @@ struct ProviderCardView: View {
     let snapshot: ProviderCardSnapshot?
     let threshold: Double
     let now: Date
+    var isReorderable: Bool = false
+    var isDragging: Bool = false
+    var isHovering: Bool = false
+    var isDimmedByOtherDrag: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     private var cardBackground: Color {
-        colorScheme == .dark
+        if isDragging {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.13)
+                : Color.white.opacity(0.88)
+        }
+        return colorScheme == .dark
             ? Color.white.opacity(0.075)
             : Color.white.opacity(0.62)
     }
 
     private var cardBorder: Color {
-        colorScheme == .dark
+        if isDragging {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.22)
+                : Color.black.opacity(0.14)
+        }
+        return colorScheme == .dark
             ? Color.white.opacity(0.09)
             : Color.black.opacity(0.065)
     }
@@ -24,6 +38,17 @@ struct ProviderCardView: View {
         colorScheme == .dark
             ? Color.white.opacity(0.08)
             : Color.black.opacity(0.065)
+    }
+
+    private var dragShadowColor: Color {
+        guard isDragging else { return .clear }
+        return colorScheme == .dark
+            ? Color.black.opacity(0.42)
+            : Color.black.opacity(0.15)
+    }
+
+    private var showDragHandle: Bool {
+        isReorderable && (isHovering || isDragging)
     }
 
     var body: some View {
@@ -46,8 +71,14 @@ struct ProviderCardView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(cardBorder, lineWidth: 0.5)
+                .strokeBorder(cardBorder, lineWidth: isDragging ? 0.75 : 0.5)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .scaleEffect(isDragging ? 1.02 : 1.0)
+        .shadow(color: dragShadowColor, radius: isDragging ? 12 : 0, x: 0, y: isDragging ? 6 : 0)
+        .opacity(isDimmedByOtherDrag ? 0.86 : 1.0)
+        .animation(.snappy(duration: 0.18, extraBounce: 0.02), value: isDragging)
+        .animation(.easeOut(duration: 0.14), value: isDimmedByOtherDrag)
     }
 
     private var header: some View {
@@ -68,6 +99,15 @@ struct ProviderCardView: View {
             Spacer(minLength: 6)
 
             statusBadge
+
+            if isReorderable {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(isDragging ? .secondary : .tertiary)
+                    .opacity(showDragHandle ? 1.0 : 0.0)
+                    .animation(.easeOut(duration: 0.14), value: showDragHandle)
+                    .accessibilityHidden(true)
+            }
         }
     }
 

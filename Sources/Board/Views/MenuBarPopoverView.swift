@@ -8,8 +8,21 @@ struct MenuBarPopoverView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var cardHeights: [ProviderID: CGFloat] = [:]
+    @State private var hoveredProvider: ProviderID?
+    @State private var draggingProvider: ProviderID?
+    @State private var dragSourceIndex: Int?
+    @State private var dragTargetIndex: Int?
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var settlingProvider: ProviderID?
+    @State private var settlingOffsetY: CGFloat = 0
+    @State private var isSettlingElevated: Bool = false
+    @State private var settleToken: Int = 0
+
     static let popoverWidth: CGFloat = 360
     static let outerCornerRadius: CGFloat = 22
+    private static let cardSpacing: CGFloat = 10
+    private static let cardStackCoordinateSpace = "board.cardStack"
 
     private var outerBorderColor: Color {
         colorScheme == .dark
@@ -34,19 +47,65 @@ struct MenuBarPopoverView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
             } else {
-                VStack(spacing: 10) {
-                    ForEach(visible) { providerID in
+                let canReorder = visible.count > 1
+                VStack(spacing: Self.cardSpacing) {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, providerID in
+                        let isActivelyDragging = draggingProvider == providerID
+                        let isElevated = isActivelyDragging || (settlingProvider == providerID && isSettlingElevated)
+                        let isDimmedByOtherDrag = draggingProvider != nil && draggingProvider != providerID
+                        let isHovering = hoveredProvider == providerID && (draggingProvider == nil || isActivelyDragging)
+
                         ProviderCardView(
                             providerID: providerID,
                             snapshot: state.snapshots[providerID],
                             threshold: state.settings.lowQuotaThreshold,
-                            now: state.now
+                            now: state.now,
+                            isReorderable: canReorder,
+                            isDragging: isElevated,
+                            isHovering: isHovering,
+                            isDimmedByOtherDrag: isDimmedByOtherDrag
+                        )
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { height in
+                            if height > 0, abs((cardHeights[providerID] ?? 0) - height) > 0.5 {
+                                cardHeights[providerID] = height
+                            }
+                        }
+                        .offset(y: cardOffsetY(for: providerID, index: index))
+                        .zIndex(cardZIndex(for: providerID))
+                        .onHover { inside in
+                            if inside {
+                                hoveredProvider = providerID
+                            } else if hoveredProvider == providerID {
+                                hoveredProvider = nil
+                            }
+                        }
+                        .pointerStyle(canReorder ? (isActivelyDragging ? .grabActive : .grabIdle) : .default)
+                        .gesture(
+                            DragGesture(
+                                minimumDistance: 4,
+                                coordinateSpace: .named(Self.cardStackCoordinateSpace)
+                            )
+                            .onChanged { value in
+                                handleDragChanged(providerID: providerID, value: value, visible: visible)
+                            }
+                            .onEnded { _ in
+                                handleDragEnded(providerID: providerID, visible: visible)
+                            },
+                            isEnabled: canReorder
                         )
                     }
                 }
+                .coordinateSpace(name: Self.cardStackCoordinateSpace)
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
+                .onChange(of: visible) { _, _ in
+                    if draggingProvider != nil {
+                        resetDragState()
+                    }
+                }
             }
 
             footer
@@ -60,12 +119,193 @@ struct MenuBarPopoverView: View {
         } action: { newHeight in
             onContentHeightChange(newHeight)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            hoveredProvider = nil
+            if draggingProvider != nil || settlingProvider != nil {
+                resetDragState()
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular))
         .overlay(
             RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular)
                 .strokeBorder(outerBorderColor, lineWidth: 0.5)
                 .allowsHitTesting(false)
         )
+    }
+
+    // MARK: - Card Drag Reordering
+
+    private func cardHeight(for id: ProviderID) -> CGFloat {
+        cardHeights[id] ?? 86
+    }
+
+    private func prefixHeight(of providers: [ProviderID], count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        let limit = min(count, providers.count)
+        var y: CGFloat = 0
+        for idx in 0..<limit {
+            y += cardHeight(for: providers[idx]) + Self.cardSpacing
+        }
+        return y
+    }
+
+    private func totalStackHeight(of providers: [ProviderID]) -> CGFloat {
+        guard !providers.isEmpty else { return 0 }
+        let sum = providers.reduce(CGFloat(0)) { $0 + cardHeight(for: $1) }
+        return sum + CGFloat(providers.count - 1) * Self.cardSpacing
+    }
+
+    private func cardOffsetY(for id: ProviderID, index: Int) -> CGFloat {
+        if draggingProvider == id {
+            return dragTranslationY
+        }
+        if settlingProvider == id {
+            return settlingOffsetY
+        }
+        guard let dragged = draggingProvider,
+              let sourceIdx = dragSourceIndex,
+              let targetIdx = dragTargetIndex
+        else {
+            return 0
+        }
+        let step = cardHeight(for: dragged) + Self.cardSpacing
+        if targetIdx > sourceIdx && index > sourceIdx && index <= targetIdx {
+            return -step
+        }
+        if targetIdx < sourceIdx && index >= targetIdx && index < sourceIdx {
+            return step
+        }
+        return 0
+    }
+
+    private func cardZIndex(for id: ProviderID) -> Double {
+        if draggingProvider == id { return 10 }
+        if settlingProvider == id { return 5 }
+        return 0
+    }
+
+    private func handleDragChanged(
+        providerID: ProviderID,
+        value: DragGesture.Value,
+        visible: [ProviderID]
+    ) {
+        if draggingProvider == nil {
+            guard visible.count > 1, let sourceIdx = visible.firstIndex(of: providerID) else {
+                return
+            }
+            settleToken += 1
+            settlingProvider = nil
+            settlingOffsetY = 0
+            isSettlingElevated = false
+            draggingProvider = providerID
+            dragSourceIndex = sourceIdx
+            dragTargetIndex = sourceIdx
+        }
+
+        guard draggingProvider == providerID,
+              let sourceIdx = dragSourceIndex,
+              var currentTarget = dragTargetIndex
+        else {
+            return
+        }
+
+        let sourceMinY = prefixHeight(of: visible, count: sourceIdx)
+        let draggedHeight = cardHeight(for: providerID)
+        let stackHeight = totalStackHeight(of: visible)
+        let minAllowedY: CGFloat = -6
+        let maxAllowedY: CGFloat = max(0, stackHeight - draggedHeight) + 6
+
+        let visualMinY = min(max(sourceMinY + value.translation.height, minAllowedY), maxAllowedY)
+        dragTranslationY = visualMinY - sourceMinY
+
+        let others = visible.filter { $0 != providerID }
+        while currentTarget < others.count {
+            let baseY = prefixHeight(of: others, count: currentTarget)
+            let neighborHeight = cardHeight(for: others[currentTarget])
+            if visualMinY > baseY + neighborHeight / 2 + Self.cardSpacing {
+                currentTarget += 1
+            } else {
+                break
+            }
+        }
+        while currentTarget > 0 {
+            let prevIdx = currentTarget - 1
+            let baseY = prefixHeight(of: others, count: prevIdx)
+            let neighborHeight = cardHeight(for: others[prevIdx])
+            if visualMinY < baseY + neighborHeight / 2 {
+                currentTarget -= 1
+            } else {
+                break
+            }
+        }
+
+        if currentTarget != dragTargetIndex {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+                dragTargetIndex = currentTarget
+            }
+        }
+    }
+
+    private func handleDragEnded(providerID: ProviderID, visible: [ProviderID]) {
+        guard draggingProvider == providerID,
+              let sourceIdx = dragSourceIndex,
+              let targetIdx = dragTargetIndex
+        else {
+            resetDragState()
+            return
+        }
+
+        let sourceMinY = prefixHeight(of: visible, count: sourceIdx)
+        let currentVisualMinY = sourceMinY + dragTranslationY
+        let others = visible.filter { $0 != providerID }
+        let finalMinY = prefixHeight(of: others, count: targetIdx)
+        let remainingOffset = currentVisualMinY - finalMinY
+
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if targetIdx != sourceIdx {
+                state.settings.moveVisibleProvider(providerID, toVisibleIndex: targetIdx)
+            }
+            draggingProvider = nil
+            dragSourceIndex = nil
+            dragTargetIndex = nil
+            dragTranslationY = 0
+            settlingProvider = providerID
+            settlingOffsetY = remainingOffset
+            isSettlingElevated = true
+        }
+
+        settleToken += 1
+        let token = settleToken
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard settleToken == token, settlingProvider == providerID else { return }
+            withAnimation(.snappy(duration: 0.22, extraBounce: 0.02)) {
+                settlingOffsetY = 0
+                isSettlingElevated = false
+            } completion: {
+                if settleToken == token && settlingProvider == providerID {
+                    settlingProvider = nil
+                }
+            }
+        }
+    }
+
+    private func resetDragState() {
+        settleToken += 1
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            draggingProvider = nil
+            dragSourceIndex = nil
+            dragTargetIndex = nil
+            dragTranslationY = 0
+            settlingProvider = nil
+            settlingOffsetY = 0
+            isSettlingElevated = false
+        }
     }
 
     private var footer: some View {

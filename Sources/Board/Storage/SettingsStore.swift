@@ -146,6 +146,25 @@ final class SettingsStore {
         providerOrder.swapAt(idx, idx + 1)
     }
 
+    func moveVisibleProvider(_ id: ProviderID, toVisibleIndex destination: Int) {
+        let visible = visibleProviders
+        guard let sourceIndex = visible.firstIndex(of: id), visible.count > 1 else { return }
+        let clampedDestination = max(0, min(destination, visible.count - 1))
+        guard sourceIndex != clampedDestination else { return }
+
+        var reorderedVisible = visible
+        reorderedVisible.remove(at: sourceIndex)
+        reorderedVisible.insert(id, at: clampedDestination)
+
+        var next = providerOrder
+        var visibleCursor = 0
+        for index in next.indices where !hiddenProviders.contains(next[index]) {
+            next[index] = reorderedVisible[visibleCursor]
+            visibleCursor += 1
+        }
+        providerOrder = next
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         launchAtLoginError = nil
         do {
