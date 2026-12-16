@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 private enum SettingsTab: String, CaseIterable, Identifiable {
@@ -29,6 +28,9 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsWindowView: View {
     let state: AppState
 
+    static let windowWidth: CGFloat = 460
+    static let windowHeight: CGFloat = 512
+
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: SettingsTab = .providers
     @State private var hoveredProvider: ProviderID?
@@ -56,31 +58,51 @@ struct SettingsWindowView: View {
     var body: some View {
         VStack(spacing: 0) {
             tabBar
-                .padding(.top, 14)
+                .padding(.top, 12)
                 .padding(.bottom, 16)
 
-            Group {
-                switch selectedTab {
-                case .providers:
-                    providersPage
-                case .general:
-                    generalPage
-                case .credentials:
-                    credentialsPage
+            ScrollView(.vertical) {
+                Group {
+                    switch selectedTab {
+                    case .providers:
+                        providersPage
+                    case .general:
+                        SettingsGeneralPageView(
+                            state: state,
+                            hotKeyValidationMessage: $hotKeyValidationMessage,
+                            panelFill: panelFill,
+                            subtleBorder: subtleBorder,
+                            accentColor: accentColor
+                        )
+                    case .credentials:
+                        credentialsPage
+                    }
                 }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 22)
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            Rectangle()
+                .fill(subtleBorder)
+                .frame(height: 0.5)
 
             bottomBar
                 .padding(.horizontal, 22)
-                .padding(.vertical, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
         }
-        .frame(width: 460, height: 430)
+        .frame(width: Self.windowWidth, height: Self.windowHeight)
+        .background(.thickMaterial, ignoresSafeAreaEdges: .all)
+        .ignoresSafeArea(.container, edges: .top)
         .tint(accentColor)
-        .background(.thickMaterial)
-        .onAppear {
-            hasStoredCookie = KeychainStore.read(.cursorManualCookie) != nil
+        .task {
+            let stored = await Task.detached(priority: .utility) {
+                KeychainStore.read(.cursorManualCookie) != nil
+            }.value
+            hasStoredCookie = stored
         }
         .onChange(of: selectedTab) { _, newTab in
             if newTab != .general && state.settings.isRecordingHotKey {
@@ -119,6 +141,7 @@ struct SettingsWindowView: View {
                             .fill(active ? (colorScheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.88)) : Color.clear)
                             .shadow(color: active ? Color.black.opacity(colorScheme == .dark ? 0.25 : 0.06) : .clear, radius: 2, y: 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -133,7 +156,7 @@ struct SettingsWindowView: View {
     // MARK: - Providers Page
 
     private var providersPage: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 0) {
                 let order = state.settings.providerOrder
                 ForEach(Array(order.enumerated()), id: \.element.id) { index, providerID in
@@ -170,8 +193,9 @@ struct SettingsWindowView: View {
                                     .foregroundStyle(index == 0 ? .quaternary : .secondary)
                                     .frame(width: 22, height: 22)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(SettingsHoverButtonStyle(cornerRadius: 5))
                             .disabled(index == 0)
+                            .help("上移")
 
                             Button {
                                 withAnimation(.easeOut(duration: 0.16)) {
@@ -183,10 +207,11 @@ struct SettingsWindowView: View {
                                     .foregroundStyle(index == order.count - 1 ? .quaternary : .secondary)
                                     .frame(width: 22, height: 22)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(SettingsHoverButtonStyle(cornerRadius: 5))
                             .disabled(index == order.count - 1)
+                            .help("下移")
                         }
-                        .opacity(isHovered ? 1.0 : 0.32)
+                        .opacity(isHovered ? 1.0 : 0.36)
 
                         Toggle("", isOn: Binding(
                             get: { state.settings.isVisible(providerID) },
@@ -207,154 +232,24 @@ struct SettingsWindowView: View {
                     }
 
                     if index < order.count - 1 {
-                        Rectangle()
-                            .fill(subtleBorder)
-                            .frame(height: 0.5)
-                            .padding(.leading, 44)
+                        SettingsDivider(color: subtleBorder, leadingInset: 44)
                     }
                 }
             }
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(panelFill))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-    }
 
-    // MARK: - General Page
-
-    private var generalPage: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("呼出看板快捷键")
-                                .font(.system(size: 13, weight: .medium))
-                            Text(
-                                state.settings.isRecordingHotKey
-                                    ? "按下组合键，Esc 取消，⌫ 清除"
-                                    : "任意界面快速打开或收起看板"
-                            )
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        HotKeyRecorderButton(
-                            shortcut: Binding(
-                                get: { state.settings.toggleHotKey },
-                                set: { state.settings.toggleHotKey = $0 }
-                            ),
-                            isRecording: Binding(
-                                get: { state.settings.isRecordingHotKey },
-                                set: { state.settings.isRecordingHotKey = $0 }
-                            ),
-                            validationMessage: $hotKeyValidationMessage,
-                            accentColor: accentColor
-                        )
-                    }
-                    if let message = hotKeyValidationMessage ?? state.settings.hotKeyError {
-                        Text(message)
-                            .font(.system(size: 11))
-                            .foregroundStyle(BoardPalette.low(for: colorScheme))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-                Rectangle()
-                    .fill(subtleBorder)
-                    .frame(height: 0.5)
-                    .padding(.leading, 14)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("自动刷新频率")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("在菜单栏后台静默更新各平台额度")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    SegmentedPill(
-                        options: RefreshIntervalOption.allCases,
-                        selection: Binding(
-                            get: { state.settings.refreshInterval },
-                            set: {
-                                state.settings.refreshInterval = $0
-                                state.rescheduleBackgroundRefresh()
-                            }
-                        ),
-                        label: \.label
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-                Rectangle()
-                    .fill(subtleBorder)
-                    .frame(height: 0.5)
-                    .padding(.leading, 14)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("低额度提醒阈值")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("剩余低于该比例时进度点变红并亮起红点")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    SegmentedPill(
-                        options: [10, 15, 20],
-                        selection: Binding(
-                            get: { Int(state.settings.lowQuotaThreshold) },
-                            set: { state.settings.lowQuotaThreshold = Double($0) }
-                        ),
-                        label: { "\($0)%" }
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-
-                Rectangle()
-                    .fill(subtleBorder)
-                    .frame(height: 0.5)
-                    .padding(.leading, 14)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("开机自动启动")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("登录 macOS 时自动常驻菜单栏")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { state.settings.launchAtLogin },
-                            set: { state.settings.setLaunchAtLogin($0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                    }
-                    if let err = state.settings.launchAtLoginError {
-                        Text(err)
-                            .font(.system(size: 11))
-                            .foregroundStyle(BoardPalette.low(for: colorScheme))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-            }
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(panelFill))
+            Text("在菜单栏看板中也可直接拖拽卡片调整顺序")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 4)
         }
     }
 
     // MARK: - Credentials Page
 
     private var credentialsPage: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("自动只读本机凭证")
@@ -366,10 +261,10 @@ struct SettingsWindowView: View {
                 }
 
                 VStack(spacing: 7) {
-                    credentialStatusRow(id: .cursor, path: "Cursor state.vscdb")
-                    credentialStatusRow(id: .grokBot, path: "复用 Cursor 会话")
+                    credentialStatusRow(id: .cursor, path: "Cursor state.vscdb → Grok Bot 凭证")
+                    credentialStatusRow(id: .grokBot, path: "共享会话 → Grok Bot 本地")
                     credentialStatusRow(id: .codex, path: "~/.codex/auth.json")
-                    credentialStatusRow(id: .antigravity, path: "agy CLI → 桌面端 → 缓存")
+                    credentialStatusRow(id: .antigravity, path: "桌面端 → agy CLI → 缓存")
                 }
             }
             .padding(14)
@@ -400,7 +295,10 @@ struct SettingsWindowView: View {
                             hasStoredCookie = !manualCookieDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             manualCookieDraft = ""
                             cookieFeedback = hasStoredCookie ? "已保存并刷新" : "已清除"
-                            state.triggerRefresh()
+                            Task {
+                                await CursorAuthReader.invalidateCache()
+                                await state.refreshAll()
+                            }
                         } else {
                             cookieFeedback = "钥匙串写入失败"
                         }
@@ -414,7 +312,10 @@ struct SettingsWindowView: View {
                             KeychainStore.delete(.cursorManualCookie)
                             hasStoredCookie = false
                             cookieFeedback = "已恢复自动读取"
-                            state.triggerRefresh()
+                            Task {
+                                await CursorAuthReader.invalidateCache()
+                                await state.refreshAll()
+                            }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -451,31 +352,45 @@ struct SettingsWindowView: View {
 
     // MARK: - Bottom Bar
 
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+    }
+
     private var bottomBar: some View {
-        HStack {
-            Text("Board 0.1.0")
+        HStack(spacing: 4) {
+            Text("Board \(appVersion)")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
 
             Spacer()
 
-            Button("立即刷新") {
+            Button {
                 state.triggerRefresh()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .symbolEffect(.rotate, options: .repeating, isActive: state.isRefreshing)
+                    Text(state.isRefreshing ? "刷新中…" : "立即刷新")
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(state.isRefreshing ? .tertiary : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .buttonStyle(SettingsHoverButtonStyle())
+            .disabled(state.isRefreshing)
 
-            Button("退出 Board") {
+            Button {
                 NSApplication.shared.terminate(nil)
+            } label: {
+                Text("退出 Board")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(BoardPalette.low(for: colorScheme))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(BoardPalette.low(for: colorScheme))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .buttonStyle(SettingsHoverButtonStyle())
         }
     }
 
@@ -501,215 +416,5 @@ struct SettingsWindowView: View {
         case .warning(let title, let detail), .unauthenticated(let title, let detail):
             return "\(title) · \(detail)"
         }
-    }
-}
-
-private struct SegmentedPill<Option: Hashable>: View {
-    let options: [Option]
-    @Binding var selection: Option
-    let label: (Option) -> String
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.self) { option in
-                let active = selection == option
-                Button {
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        selection = option
-                    }
-                } label: {
-                    Text(label(option))
-                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? .primary : .secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(active ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.9)) : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-        )
-        .fixedSize()
-    }
-}
-
-private struct HotKeyRecorderButton: View {
-    @Binding var shortcut: HotKeyShortcut?
-    @Binding var isRecording: Bool
-    @Binding var validationMessage: String?
-    let accentColor: Color
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var liveModifiers: UInt32 = 0
-    @State private var keyMonitor: Any?
-    @State private var isHoveringClear: Bool = false
-
-    private var pillBackground: Color {
-        if isRecording {
-            return accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
-        }
-        return colorScheme == .dark
-            ? Color.black.opacity(0.24)
-            : Color.black.opacity(0.055)
-    }
-
-    private var borderColor: Color {
-        if isRecording {
-            return accentColor.opacity(0.85)
-        }
-        return colorScheme == .dark
-            ? Color.white.opacity(0.08)
-            : Color.black.opacity(0.06)
-    }
-
-    private var displayTitle: String {
-        if isRecording {
-            if liveModifiers != 0 {
-                return HotKeyShortcut.modifierSymbols(for: liveModifiers) + "…"
-            }
-            return "按下快捷键…"
-        }
-        return shortcut?.displayString ?? "点击设置"
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                toggleRecording()
-            } label: {
-                Text(displayTitle)
-                    .font(.system(size: 11.5, weight: (isRecording || shortcut != nil) ? .semibold : .regular))
-                    .foregroundStyle(
-                        isRecording
-                            ? accentColor
-                            : (shortcut != nil ? .primary : .secondary)
-                    )
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.leading, 10)
-                    .padding(.trailing, (!isRecording && shortcut != nil) ? 4 : 10)
-                    .padding(.vertical, 5)
-            }
-            .buttonStyle(.plain)
-
-            if !isRecording, shortcut != nil {
-                Button {
-                    shortcut = nil
-                    validationMessage = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(isHoveringClear ? .primary : .secondary)
-                        .padding(.trailing, 7)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
-                .help("清除快捷键")
-                .onHover { isHoveringClear = $0 }
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(pillBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: isRecording ? 1 : 0.5)
-        )
-        .fixedSize()
-        .onChange(of: isRecording) { _, recording in
-            if recording {
-                startMonitoring()
-            } else {
-                stopMonitoring()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            if isRecording {
-                cancelRecording()
-            }
-        }
-        .onDisappear {
-            stopMonitoring()
-            if isRecording {
-                isRecording = false
-            }
-        }
-    }
-
-    private func toggleRecording() {
-        if isRecording {
-            cancelRecording()
-        } else {
-            validationMessage = nil
-            liveModifiers = 0
-            isRecording = true
-        }
-    }
-
-    private func cancelRecording() {
-        isRecording = false
-        liveModifiers = 0
-        validationMessage = nil
-    }
-
-    private func startMonitoring() {
-        stopMonitoring()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
-            guard isRecording else { return event }
-
-            if event.type == .flagsChanged {
-                liveModifiers = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
-                return event
-            }
-
-            let keyCode = UInt32(event.keyCode)
-            let modifiers = HotKeyShortcut.carbonModifiers(from: event.modifierFlags)
-
-            if HotKeyShortcut.isModifierOnlyKeyCode(keyCode) {
-                return nil
-            }
-
-            if keyCode == UInt32(kVK_Escape) && modifiers == 0 {
-                cancelRecording()
-                return nil
-            }
-
-            if (keyCode == UInt32(kVK_Delete) || keyCode == UInt32(kVK_ForwardDelete)) && modifiers == 0 {
-                shortcut = nil
-                cancelRecording()
-                return nil
-            }
-
-            let candidate = HotKeyShortcut(keyCode: keyCode, modifiers: modifiers)
-            if candidate.isValid {
-                shortcut = candidate
-                validationMessage = nil
-                liveModifiers = 0
-                isRecording = false
-            } else {
-                validationMessage = "请搭配 ⌘ / ⌥ / ⌃ 修饰键或使用功能键"
-            }
-            return nil
-        }
-    }
-
-    private func stopMonitoring() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-        liveModifiers = 0
     }
 }

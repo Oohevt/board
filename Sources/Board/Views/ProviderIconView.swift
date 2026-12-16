@@ -61,15 +61,24 @@ struct ProviderIconView: View {
         .frame(width: size, height: size)
     }
 
+    @MainActor
+    private static var imageCache: [String: NSImage] = [:]
+
+    @MainActor
     private static func loadImage(named name: String) -> NSImage? {
+        if let cached = imageCache[name] {
+            return cached
+        }
         if let url = Bundle.main.url(forResource: name, withExtension: "png"),
            let image = NSImage(contentsOf: url)
         {
+            imageCache[name] = image
             return image
         }
         if let url = Bundle.module.url(forResource: name, withExtension: "png"),
            let image = NSImage(contentsOf: url)
         {
+            imageCache[name] = image
             return image
         }
         return nil

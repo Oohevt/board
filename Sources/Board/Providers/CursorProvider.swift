@@ -7,7 +7,7 @@ struct CursorProvider: QuotaProvider {
         let now = Date()
         let auth: CursorResolvedAuth
         do {
-            auth = try CursorAuthReader.resolve()
+            auth = try await CursorAuthReader.resolve()
         } catch CursorAuthError.expired {
             return ProviderCardSnapshot(
                 providerID: .cursor,
@@ -16,7 +16,7 @@ struct CursorProvider: QuotaProvider {
                 extraMetrics: [],
                 sourceLabel: "state.vscdb",
                 fetchedAt: now,
-                health: .unauthenticated(title: "凭证已过期", detail: "打开 Cursor 后自动恢复")
+                health: .unauthenticated(title: "凭证已过期", detail: "打开 Cursor 或 Grok Bot 后自动恢复")
             )
         } catch {
             return ProviderCardSnapshot(
@@ -45,6 +45,7 @@ struct CursorProvider: QuotaProvider {
                 return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "网络响应异常", now: now)
             }
             if http.statusCode == 401 || http.statusCode == 403 {
+                await CursorAuthReader.invalidateCache()
                 return ProviderCardSnapshot(
                     providerID: .cursor,
                     planTier: auth.cachedPlan ?? cached?.planTier,
@@ -52,7 +53,7 @@ struct CursorProvider: QuotaProvider {
                     extraMetrics: [],
                     sourceLabel: auth.sourceLabel,
                     fetchedAt: now,
-                    health: .unauthenticated(title: "登录已过期", detail: "打开 Cursor 刷新登录态")
+                    health: .unauthenticated(title: "登录已过期", detail: "打开 Cursor 或 Grok Bot 刷新登录态")
                 )
             }
             guard (200..<300).contains(http.statusCode) else {
@@ -140,22 +141,13 @@ struct CursorProvider: QuotaProvider {
                 fetchedAt: now,
                 health: .live
             )
-        } catch let err as DecodingError {
-            return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "数据解析异常 (\(Self.shortDecodeError(err)))", now: now)
-        } catch let err as URLError {
-            return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "网络错误 (\(err.code.rawValue))", now: now)
         } catch {
-            return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "请求失败", now: now)
-        }
-    }
-
-    private static func shortDecodeError(_ err: DecodingError) -> String {
-        switch err {
-        case .keyNotFound(let key, _): return "missing \(key.stringValue)"
-        case .typeMismatch(_, let ctx): return "type @ \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
-        case .valueNotFound(_, let ctx): return "null @ \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
-        case .dataCorrupted: return "invalid JSON"
-        @unknown default: return "decode"
+            return fallbackWarning(
+                cached: cached,
+                plan: auth.cachedPlan,
+                detail: BoardHTTP.describeError(error),
+                now: now
+            )
         }
     }
 

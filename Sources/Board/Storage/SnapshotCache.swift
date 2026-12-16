@@ -19,14 +19,12 @@ actor SnapshotCache {
         return memory
     }
 
-    func snapshot(for id: ProviderID) -> ProviderCardSnapshot? {
+    func saveBatch(_ snapshots: [ProviderCardSnapshot]) {
+        guard !snapshots.isEmpty else { return }
         ensureLoaded()
-        return memory[id]
-    }
-
-    func save(_ snapshot: ProviderCardSnapshot) {
-        ensureLoaded()
-        memory[snapshot.providerID] = snapshot
+        for snapshot in snapshots {
+            memory[snapshot.providerID] = snapshot
+        }
         persist()
     }
 

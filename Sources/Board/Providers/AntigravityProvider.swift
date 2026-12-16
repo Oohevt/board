@@ -7,15 +7,15 @@ struct AntigravityProvider: QuotaProvider {
     func fetch(cached: ProviderCardSnapshot?) async -> ProviderCardSnapshot {
         let now = Date()
 
-        // Tier 1: Official `agy usage --json` CLI (works even when Antigravity.app is closed)
-        if let cliBinary = Self.findAgyBinary(),
-           let snapshot = await fetchViaAgyCLI(binary: cliBinary, now: now)
-        {
+        // Tier 1: Running Antigravity.app local daemon (millisecond loopback RPC, zero subprocess overhead)
+        if let snapshot = await fetchViaLocalDaemon(now: now) {
             return snapshot
         }
 
-        // Tier 2: Running Antigravity.app local language_server daemon
-        if let snapshot = await fetchViaLocalDaemon(now: now) {
+        // Tier 2: Official `agy usage --json` CLI (works even when Antigravity.app is closed)
+        if let cliBinary = Self.findAgyBinary(),
+           let snapshot = await fetchViaAgyCLI(binary: cliBinary, now: now)
+        {
             return snapshot
         }
 
@@ -85,7 +85,7 @@ struct AntigravityProvider: QuotaProvider {
             attributes: [.posixPermissions: 0o700]
         )
 
-        guard let output = await runSubprocess(
+        guard let output = await Self.runSubprocess(
             binary: binary,
             arguments: ["usage", "--json"],
             workingDir: tempDir,
@@ -98,7 +98,7 @@ struct AntigravityProvider: QuotaProvider {
         return parseQuotaSummaryJSON(output, sourceLabel: "agy CLI", now: now)
     }
 
-    private func runSubprocess(
+    static func runSubprocess(
         binary: String,
         arguments: [String],
         workingDir: URL,
@@ -106,48 +106,112 @@ struct AntigravityProvider: QuotaProvider {
         timeout: TimeInterval
     ) async -> Data? {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: binary)
-                process.arguments = arguments
-                process.currentDirectoryURL = workingDir
+            let syncQueue = DispatchQueue(label: "com.board.quota.subprocess")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: binary)
+            process.arguments = arguments
+            process.currentDirectoryURL = workingDir
 
-                var env = ProcessInfo.processInfo.environment
-                env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-                env["PATH"] = "\(stubDir):\(env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")"
-                env["BROWSER"] = "\(stubDir)/open"
-                process.environment = env
+            var env = ProcessInfo.processInfo.environment
+            env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+            env["PATH"] = "\(stubDir):\(env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")"
+            env["BROWSER"] = "\(stubDir)/open"
+            process.environment = env
 
-                let stdoutPipe = Pipe()
-                process.standardOutput = stdoutPipe
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
+            let stdoutPipe = Pipe()
+            let readHandle = stdoutPipe.fileHandleForReading
+            process.standardOutput = stdoutPipe
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
 
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(returning: nil)
-                    return
+            final class RunState: @unchecked Sendable {
+                var finished = false
+                var terminated = false
+                var eofReached = false
+                var terminationStatus: Int32 = -1
+                var output = Data()
+                var timer: DispatchSourceTimer?
+            }
+            let state = RunState()
+
+            let complete: @Sendable (Data?) -> Void = { result in
+                guard !state.finished else { return }
+                state.finished = true
+                state.timer?.cancel()
+                state.timer = nil
+                readHandle.readabilityHandler = nil
+                try? readHandle.close()
+                continuation.resume(returning: result)
+            }
+
+            let finishIfReady: @Sendable () -> Void = {
+                guard state.terminated && state.eofReached else { return }
+                if state.terminationStatus == 0, !state.output.isEmpty {
+                    complete(state.output)
+                } else {
+                    complete(nil)
                 }
+            }
 
-                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-                timer.schedule(deadline: .now() + timeout)
-                timer.setEventHandler {
-                    if process.isRunning {
-                        process.terminate()
+            readHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                syncQueue.async {
+                    if chunk.isEmpty {
+                        handle.readabilityHandler = nil
+                        state.eofReached = true
+                        finishIfReady()
+                    } else if !state.finished {
+                        state.output.append(chunk)
                     }
                 }
-                timer.resume()
+            }
 
-                let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                timer.cancel()
-
-                guard process.terminationStatus == 0, !data.isEmpty else {
-                    continuation.resume(returning: nil)
-                    return
+            process.terminationHandler = { proc in
+                let exitCode = proc.terminationStatus
+                syncQueue.async {
+                    state.terminated = true
+                    state.terminationStatus = exitCode
+                    finishIfReady()
+                    // 兜底：若子进程已退出但孙进程仍占着 stdout 写端，短暂等待后直接按已收数据收尾，不阻塞读端
+                    if !state.finished {
+                        syncQueue.asyncAfter(deadline: .now() + 0.25) {
+                            guard !state.finished else { return }
+                            if state.terminationStatus == 0, !state.output.isEmpty {
+                                complete(state.output)
+                            } else {
+                                complete(nil)
+                            }
+                        }
+                    }
                 }
-                continuation.resume(returning: data)
+            }
+
+            let timer = DispatchSource.makeTimerSource(queue: syncQueue)
+            timer.schedule(deadline: .now() + timeout)
+            timer.setEventHandler {
+                guard !state.finished else { return }
+                complete(nil)
+                if process.isRunning {
+                    let pid = process.processIdentifier
+                    process.terminate()
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                        if process.isRunning, pid > 0 {
+                            kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+            state.timer = timer
+
+            do {
+                try process.run()
+                // 子进程启动后关闭父进程侧的写端，确保子进程退出时读端能收到 EOF
+                try? stdoutPipe.fileHandleForWriting.close()
+                timer.resume()
+            } catch {
+                syncQueue.async {
+                    complete(nil)
+                }
             }
         }
     }
@@ -172,7 +236,7 @@ struct AntigravityProvider: QuotaProvider {
                 return d1 > d2
             }
 
-        let session = LocalLoopbackSession.make()
+        let session = LocalLoopbackSession.shared
 
         for file in hubFiles {
             guard let data = try? Data(contentsOf: file),
@@ -190,20 +254,21 @@ struct AntigravityProvider: QuotaProvider {
             ].compactMap { $0 }
 
             for (scheme, port) in endpoints {
-                let statusData = await postDaemonRPC(
+                async let statusTask = postDaemonRPC(
                     session: session,
                     scheme: scheme,
                     port: port,
                     path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
                     csrfToken: hub.csrfToken
                 )
-                let summaryData = await postDaemonRPC(
+                async let summaryTask = postDaemonRPC(
                     session: session,
                     scheme: scheme,
                     port: port,
                     path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
                     csrfToken: hub.csrfToken
                 )
+                let (statusData, summaryData) = await (statusTask, summaryTask)
 
                 let planTier = statusData.flatMap(parsePlanTierFromUserStatus)
 
@@ -440,12 +505,15 @@ struct AntigravityProvider: QuotaProvider {
 }
 
 private final class LocalLoopbackSession: NSObject, URLSessionDelegate, Sendable {
-    static func make() -> URLSession {
+    static let shared: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 4
         config.timeoutIntervalForResource = 5
         return URLSession(configuration: config, delegate: LocalLoopbackSession(), delegateQueue: nil)
-    }
+    }()
 
     func urlSession(
         _ session: URLSession,

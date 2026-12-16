@@ -44,11 +44,13 @@ struct QuotaRowView: View {
 
             let countdown = row.countdownText(now: now)
             if !countdown.isEmpty {
+                let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
                 Text(countdown)
                     .font(.system(size: 12, weight: .regular).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize()
+                    .help(tooltip)
             }
 
             QuotaProgressBar(

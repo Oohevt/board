@@ -29,9 +29,9 @@ enum ProviderID: String, CaseIterable, Codable, Identifiable, Sendable {
     var credentialHint: String {
         switch self {
         case .cursor: "本机 state.vscdb"
-        case .grokBot: "复用 Cursor 凭证"
+        case .grokBot: "Cursor 会话 / Grok Bot 本地"
         case .codex: "~/.codex/auth.json"
-        case .antigravity: "agy CLI / 桌面端"
+        case .antigravity: "桌面端 / agy CLI"
         }
     }
 }
@@ -151,23 +151,39 @@ enum DurationFormatter {
         let hours = max(1, Int(round(Double(seconds) / 3600.0)))
         return "\(hours)h"
     }
+
+    static func resetTimeTooltip(for date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: date)
+        let minute = calendar.component(.minute, from: date)
+        let timeText = String(format: "%02d:%02d", hour, minute)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return "预计今天 \(timeText) 重置"
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(date, inSameDayAs: tomorrow)
+        {
+            return "预计明天 \(timeText) 重置"
+        }
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        return "预计 \(month)月\(day)日 \(timeText) 重置"
+    }
 }
 
 enum ISO8601Parser {
+    private static let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     static func parse(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: trimmed) {
+        if let date = try? fractionalStyle.parse(trimmed) {
             return date
         }
-
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        if let date = standard.date(from: trimmed) {
+        if let date = try? standardStyle.parse(trimmed) {
             return date
         }
 

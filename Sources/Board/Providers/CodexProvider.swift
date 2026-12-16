@@ -94,7 +94,7 @@ struct CodexProvider: QuotaProvider {
                 health: .live
             )
         } catch {
-            return fallback(cached: cached, detail: "请求失败", now: now)
+            return fallback(cached: cached, detail: BoardHTTP.describeError(error), now: now)
         }
     }
 

@@ -2,6 +2,19 @@ import Foundation
 import Observation
 import ServiceManagement
 
+enum MenuBarDisplayMode: Codable, Equatable, Sendable {
+    case hidden
+    case lowest
+    case specific(providerID: ProviderID, rowID: String?, rowLabel: String?)
+
+    var selectedProvider: ProviderID? {
+        if case .specific(let providerID, _, _) = self {
+            return providerID
+        }
+        return nil
+    }
+}
+
 enum RefreshIntervalOption: Int, CaseIterable, Identifiable {
     case twoMinutes = 120
     case fiveMinutes = 300
@@ -31,6 +44,9 @@ final class SettingsStore {
         static let refreshInterval = "board.refreshIntervalSeconds"
         static let lowThreshold = "board.lowQuotaThreshold"
         static let toggleHotKey = "board.toggleHotKey"
+        static let lowQuotaNotifications = "board.lowQuotaNotificationsEnabled"
+        static let showLowestQuotaInMenuBar = "board.showLowestQuotaInMenuBar"
+        static let menuBarDisplayMode = "board.menuBarDisplayMode"
     }
 
     var providerOrder: [ProviderID] {
@@ -70,6 +86,21 @@ final class SettingsStore {
     var isRecordingHotKey: Bool = false
     var hotKeyError: String?
 
+    var lowQuotaNotificationsEnabled: Bool {
+        didSet {
+            defaults.set(lowQuotaNotificationsEnabled, forKey: Keys.lowQuotaNotifications)
+        }
+    }
+    var notificationPermissionError: String?
+
+    var menuBarDisplayMode: MenuBarDisplayMode {
+        didSet {
+            if let data = try? JSONEncoder().encode(menuBarDisplayMode) {
+                defaults.set(data, forKey: Keys.menuBarDisplayMode)
+            }
+        }
+    }
+
     var launchAtLogin: Bool = false
     var launchAtLoginError: String?
 
@@ -106,6 +137,16 @@ final class SettingsStore {
             self.toggleHotKey = nil
         }
 
+        self.lowQuotaNotificationsEnabled = defaults.bool(forKey: Keys.lowQuotaNotifications)
+        if let data = defaults.data(forKey: Keys.menuBarDisplayMode),
+           let decoded = try? JSONDecoder().decode(MenuBarDisplayMode.self, from: data)
+        {
+            self.menuBarDisplayMode = decoded
+        } else if defaults.bool(forKey: Keys.showLowestQuotaInMenuBar) {
+            self.menuBarDisplayMode = .lowest
+        } else {
+            self.menuBarDisplayMode = .hidden
+        }
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -123,17 +164,6 @@ final class SettingsStore {
         } else {
             hiddenProviders.insert(id)
         }
-    }
-
-    func moveProvider(from source: IndexSet, to destination: Int) {
-        var next = providerOrder
-        let moving = source.sorted().map { next[$0] }
-        for idx in source.sorted(by: >) {
-            next.remove(at: idx)
-        }
-        let adjusted = destination - source.filter { $0 < destination }.count
-        next.insert(contentsOf: moving, at: max(0, min(adjusted, next.count)))
-        providerOrder = next
     }
 
     func moveProviderUp(_ id: ProviderID) {
@@ -163,6 +193,27 @@ final class SettingsStore {
             visibleCursor += 1
         }
         providerOrder = next
+    }
+
+    func setLowQuotaNotificationsEnabled(_ enabled: Bool, onGranted: (@MainActor () -> Void)? = nil) {
+        notificationPermissionError = nil
+        if !enabled {
+            lowQuotaNotificationsEnabled = false
+            return
+        }
+
+        Task { @MainActor in
+            let result = await LowQuotaNotifier.shared.requestPermissionIfNeeded()
+            switch result {
+            case .granted:
+                self.lowQuotaNotificationsEnabled = true
+                self.notificationPermissionError = nil
+                onGranted?()
+            case .denied(let message), .unavailable(let message):
+                self.lowQuotaNotificationsEnabled = false
+                self.notificationPermissionError = message
+            }
+        }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

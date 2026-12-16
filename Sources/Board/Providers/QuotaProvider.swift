@@ -37,6 +37,35 @@ enum BoardHTTP {
         return String(format: "$%.2f", dollars)
     }
 
+    static func describeError(_ error: Error) -> String {
+        if let err = error as? DecodingError {
+            switch err {
+            case .keyNotFound(let key, _):
+                return "数据解析异常 (missing \(key.stringValue))"
+            case .typeMismatch(_, let ctx):
+                let path = ctx.codingPath.map(\.stringValue).joined(separator: ".")
+                return "数据解析异常 (type @ \(path))"
+            case .valueNotFound(_, let ctx):
+                let path = ctx.codingPath.map(\.stringValue).joined(separator: ".")
+                return "数据解析异常 (null @ \(path))"
+            case .dataCorrupted:
+                return "数据解析异常 (invalid JSON)"
+            @unknown default:
+                return "数据解析异常"
+            }
+        }
+        if let err = error as? URLError {
+            switch err.code {
+            case .notConnectedToInternet: return "网络未连接"
+            case .timedOut: return "请求超时"
+            case .cannotFindHost, .cannotConnectToHost: return "无法连接服务器"
+            case .networkConnectionLost: return "网络连接中断"
+            default: return "网络错误 (\(err.code.rawValue))"
+            }
+        }
+        return "请求失败"
+    }
+
     static func formatPlanName(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

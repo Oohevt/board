@@ -18,11 +18,17 @@ struct MenuBarPopoverView: View {
     @State private var settlingOffsetY: CGFloat = 0
     @State private var isSettlingElevated: Bool = false
     @State private var settleToken: Int = 0
+    @State private var cardsContentHeight: CGFloat = 0
 
     static let popoverWidth: CGFloat = 360
     static let outerCornerRadius: CGFloat = 22
     private static let cardSpacing: CGFloat = 10
     private static let cardStackCoordinateSpace = "board.cardStack"
+
+    private var maxCardsHeight: CGFloat {
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 900
+        return max(200, screenHeight - 96)
+    }
 
     private var outerBorderColor: Color {
         colorScheme == .dark
@@ -48,7 +54,7 @@ struct MenuBarPopoverView: View {
                 .padding(.vertical, 32)
             } else {
                 let canReorder = visible.count > 1
-                VStack(spacing: Self.cardSpacing) {
+                let cardsStack = VStack(spacing: Self.cardSpacing) {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, providerID in
                         let isActivelyDragging = draggingProvider == providerID
                         let isElevated = isActivelyDragging || (settlingProvider == providerID && isSettlingElevated)
@@ -101,10 +107,26 @@ struct MenuBarPopoverView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    if newHeight > 0, abs(cardsContentHeight - newHeight) > 0.5 {
+                        cardsContentHeight = newHeight
+                    }
+                }
                 .onChange(of: visible) { _, _ in
                     if draggingProvider != nil {
                         resetDragState()
                     }
+                }
+
+                if cardsContentHeight > maxCardsHeight {
+                    ScrollView(.vertical) {
+                        cardsStack
+                    }
+                    .frame(height: maxCardsHeight)
+                } else {
+                    cardsStack
                 }
             }
 
@@ -334,7 +356,7 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(HoverIconButtonStyle())
             .disabled(state.isRefreshing)
-            .help("立即刷新全部额度")
+            .help("立即刷新全部额度 (⌘R)")
 
             Button {
                 onOpenSettings()
@@ -343,7 +365,7 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 13, weight: .regular))
             }
             .buttonStyle(HoverIconButtonStyle())
-            .help("偏好设置")
+            .help("偏好设置 (⌘,)")
         }
         .frame(height: 26)
     }
@@ -364,6 +386,7 @@ private struct HoverIconButtonStyle: ButtonStyle {
                             : (hovering ? Color.primary.opacity(0.065) : Color.clear)
                     )
             )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .onHover { hovering = $0 }
     }
 }

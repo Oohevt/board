@@ -23,25 +23,36 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var hostingView: NSHostingView<MenuBarPopoverView>?
     private var settingsWindow: NSWindow?
     private var previousFrontmostApp: NSRunningApplication?
+    private var wakeObserver: NSObjectProtocol?
+    private var refreshAnimationTimer: Timer?
+    private var refreshAnimationStartedAt: Date?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var lastContentHeight: CGFloat = 340
     private var lastClosedAt: Date = .distantPast
+    private var lastOpenedFromHotKey: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         state = AppState()
+        LowQuotaNotifier.shared.installDelegateIfNeeded()
         hotKeyManager.onTrigger = { [weak self] in
             self?.togglePopoverFromHotKey()
         }
         setupStatusItem()
         setupPopoverPanel()
-        observeLowQuotaState()
+        observeStatusItemAppearance()
         observeHotKeySettings()
+        observeSystemWake()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopRefreshAnimation()
         removeEventMonitors()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         hotKeyManager.teardown()
     }
 
@@ -51,10 +62,12 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = item.button else { return }
 
-        button.image = MenuBarIconRenderer.renderTemplate()
+        button.image = MenuBarIconRenderer.renderGauge(fraction: state.menuBarGaugeFraction, isLow: state.hasLowQuota)
         button.imagePosition = .imageOnly
-        button.action = #selector(togglePopover(_:))
+        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        button.action = #selector(handleStatusItemClick(_:))
         button.target = self
+        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         button.toolTip = "Board"
 
         let dot = NSView(frame: NSRect(x: 15.5, y: 13.5, width: 5, height: 5))
@@ -68,16 +81,99 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         self.alertDotView = dot
     }
 
-    private func observeLowQuotaState() {
-        let hasAlert = withObservationTracking {
-            state.hasLowQuota
+    private func observeStatusItemAppearance() {
+        let (hasAlert, readout, gaugeFraction, isRefreshing) = withObservationTracking {
+            (
+                state.hasLowQuota,
+                state.menuBarQuotaReadout,
+                state.menuBarGaugeFraction,
+                state.isRefreshing
+            )
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                self?.observeLowQuotaState()
+                self?.observeStatusItemAppearance()
             }
         }
-        alertDotView?.isHidden = !hasAlert
+        updateStatusItemDisplay(
+            hasAlert: hasAlert,
+            readout: readout,
+            gaugeFraction: gaugeFraction,
+            isRefreshing: isRefreshing
+        )
         updateStatusToolTip()
+    }
+
+    private func updateStatusItemDisplay(
+        hasAlert: Bool,
+        readout: AppState.MenuBarQuotaReadout?,
+        gaugeFraction: Double?,
+        isRefreshing: Bool
+    ) {
+        guard let item = statusItem, let button = item.button else { return }
+
+        if let readout {
+            item.length = NSStatusItem.variableLength
+            button.imagePosition = .imageLeading
+            button.title = " \(readout.percent)%"
+        } else {
+            item.length = NSStatusItem.squareLength
+            button.imagePosition = .imageOnly
+            button.title = ""
+        }
+
+        if isRefreshing {
+            startRefreshAnimation()
+        } else {
+            stopRefreshAnimation()
+            button.image = MenuBarIconRenderer.renderGauge(fraction: gaugeFraction, isLow: hasAlert)
+        }
+
+        button.layoutSubtreeIfNeeded()
+        updateAlertDotFrame(on: button, isIconOnly: readout == nil)
+        alertDotView?.isHidden = !hasAlert
+    }
+
+    private func startRefreshAnimation() {
+        guard refreshAnimationTimer == nil else { return }
+        let startDate = Date()
+        refreshAnimationStartedAt = startDate
+        statusItem?.button?.image = MenuBarIconRenderer.renderRefreshingGauge(phase: 0)
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let startedAt = self.refreshAnimationStartedAt else { return }
+                let elapsed = Date().timeIntervalSince(startedAt)
+                let phase = (elapsed / 1.25).truncatingRemainder(dividingBy: 1.0)
+                self.statusItem?.button?.image = MenuBarIconRenderer.renderRefreshingGauge(phase: phase)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshAnimationTimer = timer
+    }
+
+    private func stopRefreshAnimation() {
+        refreshAnimationTimer?.invalidate()
+        refreshAnimationTimer = nil
+        refreshAnimationStartedAt = nil
+    }
+
+    private func updateAlertDotFrame(on button: NSStatusBarButton, isIconOnly: Bool) {
+        guard let dot = alertDotView else { return }
+        if isIconOnly {
+            dot.frame = NSRect(x: 15.5, y: 13.5, width: 5, height: 5)
+            return
+        }
+        let imageRect = button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+        if imageRect.width > 0 && imageRect.height > 0 {
+            let dotSize: CGFloat = 5
+            let x = round(imageRect.maxX - 3.5)
+            let y: CGFloat = button.isFlipped
+                ? max(1.5, round(imageRect.minY + 1.0))
+                : round(imageRect.maxY - dotSize - 0.5)
+            dot.frame = NSRect(x: x, y: y, width: dotSize, height: dotSize)
+        } else {
+            dot.frame = NSRect(x: 18.5, y: 13.5, width: 5, height: 5)
+        }
     }
 
     private func observeHotKeySettings() {
@@ -97,12 +193,36 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func updateStatusToolTip() {
-        let base = state.hasLowQuota ? "Board · 存在低额度提醒" : "Board"
-        if let shortcut = state.settings.toggleHotKey {
-            statusItem?.button?.toolTip = "\(base) (\(shortcut.displayString))"
-        } else {
-            statusItem?.button?.toolTip = base
+        var parts: [String] = ["Board"]
+        if state.hasLowQuota {
+            parts.append("存在低额度提醒")
         }
+        if let readout = state.menuBarQuotaReadout {
+            let prefix = readout.isLowestMode ? "最低 " : ""
+            parts.append("\(prefix)\(readout.providerID.displayName) \(readout.rowLabel) \(readout.percent)%")
+        }
+        var text = parts.joined(separator: " · ")
+        if let shortcut = state.settings.toggleHotKey {
+            text += " (\(shortcut.displayString))"
+        }
+        statusItem?.button?.toolTip = text
+    }
+
+    private func observeSystemWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.state.handleSystemWake()
+            }
+        }
+    }
+
+    private func syncClockActivity() {
+        let active = (popoverPanel?.isVisible == true) || (settingsWindow?.isVisible == true)
+        state.setClockActive(active)
     }
 
     // MARK: - Borderless Rounded Popover Panel
@@ -183,12 +303,74 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         return image
     }
 
+    @objc private func handleStatusItemClick(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseDown
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+
+        if isRightClick {
+            closePopover(restorePreviousApp: false)
+            showStatusContextMenu()
+            return
+        }
+
+        togglePopover(sender)
+    }
+
+    private func showStatusContextMenu() {
+        guard let button = statusItem?.button else { return }
+
+        let menu = NSMenu()
+
+        let refreshItem = NSMenuItem(
+            title: state.isRefreshing ? "正在刷新…" : "立即刷新",
+            action: #selector(triggerRefreshFromMenu),
+            keyEquivalent: "r"
+        )
+        refreshItem.target = self
+        refreshItem.isEnabled = !state.isRefreshing
+        menu.addItem(refreshItem)
+
+        let settingsItem = NSMenuItem(
+            title: "偏好设置…",
+            action: #selector(openSettingsFromMenu),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "退出 Board",
+            action: #selector(quitFromMenu),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        let popupY: CGFloat = button.isFlipped ? (button.bounds.height + 4) : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: popupY), in: button)
+    }
+
+    @objc private func triggerRefreshFromMenu() {
+        state.triggerRefresh()
+    }
+
+    @objc private func openSettingsFromMenu() {
+        openSettingsWindow()
+    }
+
+    @objc private func quitFromMenu() {
+        NSApplication.shared.terminate(nil)
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
         guard let panel = popoverPanel else { return }
         if panel.isVisible {
             closePopover(restorePreviousApp: false)
-        } else if Date().timeIntervalSince(lastClosedAt) > 0.22 {
-            showPopover()
+        } else if Date().timeIntervalSince(lastClosedAt) > 0.15 {
+            showPopover(fromHotKey: false)
         }
     }
 
@@ -197,18 +379,21 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if panel.isVisible {
             closePopover(restorePreviousApp: true)
         } else {
-            showPopover()
+            showPopover(fromHotKey: true)
         }
     }
 
-    private func showPopover() {
+    private func showPopover(fromHotKey: Bool = false) {
         guard let panel = popoverPanel else { return }
+        lastOpenedFromHotKey = fromHotKey
 
         if let frontmost = NSWorkspace.shared.frontmostApplication,
            frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier
         {
             previousFrontmostApp = frontmost
         }
+
+        state.handlePopoverOpened()
 
         if let hosting = hostingView {
             hosting.layoutSubtreeIfNeeded()
@@ -218,21 +403,24 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             }
         }
 
-        positionPanel(height: lastContentHeight)
+        positionPanel(height: lastContentHeight, fromHotKey: fromHotKey)
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         NSApp.activate(ignoringOtherApps: true)
         installEventMonitors()
+        syncClockActivity()
     }
 
     private func closePopover(restorePreviousApp: Bool = false) {
         guard popoverPanel?.isVisible == true else {
             removeEventMonitors()
+            syncClockActivity()
             return
         }
         lastClosedAt = Date()
         popoverPanel?.orderOut(nil)
         removeEventMonitors()
+        syncClockActivity()
 
         if restorePreviousApp,
            settingsWindow?.isVisible != true,
@@ -248,32 +436,64 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         guard abs(clamped - lastContentHeight) > 0.5 else { return }
         lastContentHeight = clamped
         guard let panel = popoverPanel, panel.isVisible else { return }
-        positionPanel(height: clamped)
+        positionPanel(height: clamped, fromHotKey: lastOpenedFromHotKey)
         panel.invalidateShadow()
     }
 
-    private func positionPanel(height: CGFloat) {
-        guard let panel = popoverPanel,
-              let button = statusItem?.button,
-              let buttonWindow = button.window
-        else { return }
+    private func positionPanel(height: CGFloat, fromHotKey: Bool) {
+        guard let panel = popoverPanel else { return }
 
         let width = MenuBarPopoverView.popoverWidth
-        let buttonRectInWindow = button.convert(button.bounds, to: nil)
-        let buttonScreenRect = buttonWindow.convertToScreen(buttonRectInWindow)
+        let mouseLocation = NSEvent.mouseLocation
+        let activeScreen = NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) }
+            ?? NSScreen.main
 
-        let screen = buttonWindow.screen ?? NSScreen.main
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var anchorButtonRect: NSRect?
+        var targetScreen = activeScreen
 
-        var x = round(buttonScreenRect.midX - width / 2.0)
-        let minX = visibleFrame.minX + 10
-        let maxX = visibleFrame.maxX - width - 10
-        x = max(minX, min(maxX, x))
+        if let button = statusItem?.button,
+           let buttonWindow = button.window,
+           button.bounds.width > 1
+        {
+            let rectInWindow = button.convert(button.bounds, to: nil)
+            let screenRect = buttonWindow.convertToScreen(rectInWindow)
+            let buttonScreen = buttonWindow.screen ?? activeScreen
+            let buttonVisibleOnScreen = buttonScreen.map { screen in
+                // 全屏隐藏菜单栏时，statusItem 会被推到屏幕顶部以外
+                screenRect.minY < screen.frame.maxY - 2 && screenRect.maxY > screen.frame.minY
+            } ?? false
 
-        let topY = buttonScreenRect.minY - 6
-        let y = round(max(visibleFrame.minY + 10, topY - height))
+            if !fromHotKey {
+                anchorButtonRect = screenRect
+                targetScreen = buttonScreen
+            } else if buttonVisibleOnScreen,
+                      buttonScreen?.frame == activeScreen?.frame
+            {
+                anchorButtonRect = screenRect
+                targetScreen = buttonScreen
+            }
+        }
 
-        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let visibleFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxHeight = max(220, visibleFrame.height - 24)
+        let clampedHeight = min(height, maxHeight)
+
+        let x: CGFloat
+        let topY: CGFloat
+        if let anchorButtonRect {
+            let preferredX = round(anchorButtonRect.midX - width / 2.0)
+            let minX = visibleFrame.minX + 10
+            let maxX = visibleFrame.maxX - width - 10
+            x = max(minX, min(maxX, preferredX))
+            topY = min(visibleFrame.maxY - 6, anchorButtonRect.minY - 6)
+        } else {
+            // 全屏或跨屏快捷键呼出兜底：停靠在当前活跃屏幕右上角安全区
+            x = round(visibleFrame.maxX - width - 14)
+            topY = visibleFrame.maxY - 12
+        }
+
+        let y = round(max(visibleFrame.minY + 10, topY - clampedHeight))
+        panel.setFrame(NSRect(x: x, y: y, width: width, height: clampedHeight), display: true)
     }
 
     // MARK: - Dismiss Monitors
@@ -288,9 +508,23 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             }
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // Escape
-                self?.closePopover(restorePreviousApp: true)
+            guard let self, self.popoverPanel?.isVisible == true else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            if event.keyCode == 53 && flags.isEmpty { // Escape
+                self.closePopover(restorePreviousApp: true)
                 return nil
+            }
+            if flags == .command {
+                let key = event.charactersIgnoringModifiers?.lowercased()
+                if key == "r" {
+                    self.state.triggerRefresh()
+                    return nil
+                }
+                if key == "," {
+                    self.openSettingsWindow()
+                    return nil
+                }
             }
             return event
         }
@@ -313,6 +547,14 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
     }
 
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === settingsWindow {
+            Task { @MainActor [weak self] in
+                self?.syncClockActivity()
+            }
+        }
+    }
+
     // MARK: - Settings Window
 
     private func openSettingsWindow() {
@@ -321,22 +563,30 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if let existing = settingsWindow {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            syncClockActivity()
             return
         }
 
         let hosting = NSHostingController(rootView: SettingsWindowView(state: state))
+        hosting.sizingOptions = []
+
         let window = NSWindow(contentViewController: hosting)
         window.title = "Board 设置"
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 460, height: 430))
+        window.delegate = self
+        window.setContentSize(NSSize(
+            width: SettingsWindowView.windowWidth,
+            height: SettingsWindowView.windowHeight
+        ))
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         self.settingsWindow = window
+        syncClockActivity()
     }
 }
 

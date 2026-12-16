@@ -4,10 +4,57 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Board"
 BUNDLE_ID="com.board.quota"
+APP_VERSION="${BOARD_VERSION:-0.2.0}"
+BUILD_NUMBER="${BOARD_BUILD_NUMBER:-2}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
-echo "==> Building $APP_NAME (release)..."
+DO_INSTALL=0
+DO_RELEASE=0
+
+usage() {
+  cat <<EOF
+Usage: ./scripts/build-app.sh [options]
+
+Options:
+  --install          Build and install to /Applications/$APP_NAME.app, then launch
+  --release, --zip   Also package dist/$APP_NAME-v<version>-<arch>.zip for GitHub Releases
+  --version <ver>    Override app version (default: $APP_VERSION)
+  -h, --help         Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install)
+      DO_INSTALL=1
+      shift
+      ;;
+    --release|--zip)
+      DO_RELEASE=1
+      shift
+      ;;
+    --version)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --version requires a value" >&2
+        exit 1
+      fi
+      APP_VERSION="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+echo "==> Building $APP_NAME v$APP_VERSION (release)..."
 cd "$ROOT_DIR"
 swift build -c release
 
@@ -44,9 +91,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>$APP_VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>LSUIElement</key>
@@ -59,15 +106,31 @@ EOF
 
 echo "==> Ad-hoc signing $APP_BUNDLE..."
 codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ "$DO_RELEASE" -eq 1 ]]; then
+  ARCH="$(uname -m)"
+  ZIP_PATH="$DIST_DIR/$APP_NAME-v$APP_VERSION-$ARCH.zip"
+  echo "==> Creating release archive $ZIP_PATH..."
+  rm -f "$ZIP_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+  echo "==> Release archive ready: $ZIP_PATH"
+  shasum -a 256 "$ZIP_PATH"
+fi
+
+if [[ "$DO_INSTALL" -eq 1 ]]; then
   echo "==> Installing to /Applications/$APP_NAME.app..."
   pkill -x "$APP_NAME" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do
+    pgrep -x "$APP_NAME" >/dev/null 2>&1 || break
+    sleep 0.2
+  done
   ditto "$APP_BUNDLE" "/Applications/$APP_NAME.app"
   open "/Applications/$APP_NAME.app"
   echo "==> Installed and launched /Applications/$APP_NAME.app"
-else
+elif [[ "$DO_RELEASE" -eq 0 ]]; then
   echo "==> Done: $APP_BUNDLE"
   echo "Run with: open \"$APP_BUNDLE\""
-  echo "Or install directly: ./scripts/build-app.sh --install"
+  echo "Install directly: ./scripts/build-app.sh --install"
+  echo "Build release zip: ./scripts/build-app.sh --release"
 fi

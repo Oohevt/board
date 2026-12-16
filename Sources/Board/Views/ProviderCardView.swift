@@ -121,6 +121,8 @@ struct ProviderCardView: View {
                 Text("\(reason) · \(DurationFormatter.relativeAge(since: snapshot.fetchedAt, now: now))")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.primary.opacity(0.065)))
@@ -129,6 +131,8 @@ struct ProviderCardView: View {
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(warn)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(warn.opacity(0.12)))
@@ -176,18 +180,13 @@ struct ProviderCardView: View {
                 .opacity(snapshot.isDimmed ? 0.56 : 1.0)
             } else {
                 switch snapshot.health {
-                case .warning(let title, let detail), .unauthenticated(let title, let detail):
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(BoardPalette.low(for: colorScheme))
-                        Spacer()
-                        Text(detail)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                case .warning(_, let detail), .unauthenticated(_, let detail):
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 case .live, .cached:
                     Text("暂无可用额度数据")
                         .font(.system(size: 12))
