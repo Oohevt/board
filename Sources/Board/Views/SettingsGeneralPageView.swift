@@ -11,9 +11,11 @@ struct SettingsGeneralPageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 卡片 1：呼出与菜单栏展示
+            // 卡片 1：呼出与展示样式
             VStack(spacing: 0) {
                 hotKeyRow
+                SettingsDivider(color: subtleBorder)
+                dashboardStyleRow
                 SettingsDivider(color: subtleBorder)
                 menuBarDisplayRow
             }
@@ -68,6 +70,33 @@ struct SettingsGeneralPageView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(BoardPalette.low(for: colorScheme))
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var dashboardStyleRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("看板卡片样式")
+                    .font(.system(size: 13, weight: .medium))
+                Text(
+                    state.settings.dashboardLayoutStyle == .rings
+                        ? "关注平台置顶突出，其余按环形仪表排布"
+                        : "通栏进度条卡片，支持直接拖拽排序"
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            SegmentedPill(
+                options: DashboardLayoutStyle.allCases,
+                selection: Binding(
+                    get: { state.settings.dashboardLayoutStyle },
+                    set: { state.settings.dashboardLayoutStyle = $0 }
+                ),
+                label: \.label
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -128,7 +157,7 @@ struct SettingsGeneralPageView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("低额度提醒阈值")
                     .font(.system(size: 13, weight: .medium))
-                Text("剩余低于该比例时进度点变红并亮起红点")
+                Text("剩余低于该比例时进度条变红提醒")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -219,7 +248,7 @@ struct SettingsGeneralPageView: View {
         case .lowest:
             return "在图标旁显示所有平台中最低的剩余比例"
         case .specific(let providerID, _, _):
-            return "在图标旁固定显示 \(providerID.displayName) 的指定额度"
+            return "在图标旁显示 \(providerID.displayName) 指定额度，红点同步跟随"
         }
     }
 
@@ -359,7 +388,12 @@ struct SettingsGeneralPageView: View {
         case .codex:
             return [("codex-primary", "5h"), ("codex-secondary", "7d")]
         case .antigravity:
-            return [("agy-5h", "Gemini · 5h"), ("agy-7d", "Gemini · 7d")]
+            return [
+                ("agy-gemini-5h", "Gemini · 5h"),
+                ("agy-gemini-weekly", "Gemini · 7d"),
+                ("agy-3p-5h", "Claude / GPT · 5h"),
+                ("agy-3p-weekly", "Claude / GPT · 7d")
+            ]
         }
     }
 

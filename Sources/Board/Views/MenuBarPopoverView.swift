@@ -52,6 +52,33 @@ struct MenuBarPopoverView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
+            } else if state.settings.dashboardLayoutStyle == .rings {
+                let ringsContent = RingDashboardView(
+                    visibleProviders: visible,
+                    pinnedProvider: state.settings.menuBarDisplayMode.selectedProvider,
+                    snapshots: state.snapshots,
+                    threshold: state.settings.lowQuotaThreshold,
+                    now: state.now
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    if newHeight > 0, abs(cardsContentHeight - newHeight) > 0.5 {
+                        cardsContentHeight = newHeight
+                    }
+                }
+
+                if cardsContentHeight > maxCardsHeight {
+                    ScrollView(.vertical) {
+                        ringsContent
+                    }
+                    .frame(height: maxCardsHeight)
+                } else {
+                    ringsContent
+                }
             } else {
                 let canReorder = visible.count > 1
                 let cardsStack = VStack(spacing: Self.cardSpacing) {

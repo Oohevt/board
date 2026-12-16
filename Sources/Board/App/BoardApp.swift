@@ -62,7 +62,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = item.button else { return }
 
-        button.image = MenuBarIconRenderer.renderGauge(fraction: state.menuBarGaugeFraction, isLow: state.hasLowQuota)
+        button.image = MenuBarIconRenderer.renderGauge(fraction: state.menuBarGaugeFraction, isLow: state.showsMenuBarAlertDot)
         button.imagePosition = .imageOnly
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         button.action = #selector(handleStatusItemClick(_:))
@@ -74,7 +74,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         dot.wantsLayer = true
         dot.layer?.backgroundColor = NSColor.systemRed.cgColor
         dot.layer?.cornerRadius = 2.5
-        dot.isHidden = !state.hasLowQuota
+        dot.isHidden = !state.showsMenuBarAlertDot
         button.addSubview(dot)
 
         self.statusItem = item
@@ -84,7 +84,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private func observeStatusItemAppearance() {
         let (hasAlert, readout, gaugeFraction, isRefreshing) = withObservationTracking {
             (
-                state.hasLowQuota,
+                state.showsMenuBarAlertDot,
                 state.menuBarQuotaReadout,
                 state.menuBarGaugeFraction,
                 state.isRefreshing
@@ -194,7 +194,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     private func updateStatusToolTip() {
         var parts: [String] = ["Board"]
-        if state.hasLowQuota {
+        if state.showsMenuBarAlertDot {
             parts.append("存在低额度提醒")
         }
         if let readout = state.menuBarQuotaReadout {

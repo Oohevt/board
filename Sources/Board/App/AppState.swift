@@ -41,6 +41,18 @@ final class AppState {
         }
     }
 
+    /// 菜单栏红点状态：当手动指定了菜单栏跟踪的厂家/窗口时，仅跟随该目标；否则跟随全局最低额度。
+    var showsMenuBarAlertDot: Bool {
+        switch settings.menuBarDisplayMode {
+        case .specific:
+            return menuBarQuotaReadout?.isLow == true
+        case .lowest:
+            return menuBarQuotaReadout?.isLow == true
+        case .hidden:
+            return hasLowQuota
+        }
+    }
+
     var menuBarQuotaReadout: MenuBarQuotaReadout? {
         Self.resolveMenuBarReadout(
             mode: settings.menuBarDisplayMode,

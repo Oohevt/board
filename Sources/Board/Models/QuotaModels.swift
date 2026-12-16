@@ -42,19 +42,32 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
     let remainingPercent: Double
     let resetAt: Date?
     let resetFallbackText: String?
+    let group: String?
 
     init(
         id: String,
         label: String,
         remainingPercent: Double,
         resetAt: Date? = nil,
-        resetFallbackText: String? = nil
+        resetFallbackText: String? = nil,
+        group: String? = nil
     ) {
         self.id = id
         self.label = label
         self.remainingPercent = max(0, min(100, remainingPercent))
         self.resetAt = resetAt
         self.resetFallbackText = resetFallbackText
+        self.group = group
+    }
+
+    /// 当卡片按 group 分组展示时，去掉行标签里重复的分组前缀（如 "Gemini · 5h" -> "5h"）。
+    var labelWithinGroup: String {
+        guard let group, !group.isEmpty else { return label }
+        let prefix = "\(group) · "
+        if label.hasPrefix(prefix) {
+            return String(label.dropFirst(prefix.count))
+        }
+        return label
     }
 
     func countdownText(now: Date = Date()) -> String {
@@ -153,21 +166,25 @@ enum DurationFormatter {
     }
 
     static func resetTimeTooltip(for date: Date, now: Date = Date()) -> String {
+        "预计\(shortResetTimestamp(for: date, now: now))重置"
+    }
+
+    static func shortResetTimestamp(for date: Date, now: Date = Date()) -> String {
         let calendar = Calendar.current
         let hour = calendar.component(.hour, from: date)
         let minute = calendar.component(.minute, from: date)
         let timeText = String(format: "%02d:%02d", hour, minute)
         if calendar.isDate(date, inSameDayAs: now) {
-            return "预计今天 \(timeText) 重置"
+            return "今天 \(timeText)"
         }
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
            calendar.isDate(date, inSameDayAs: tomorrow)
         {
-            return "预计明天 \(timeText) 重置"
+            return "明天 \(timeText)"
         }
         let month = calendar.component(.month, from: date)
         let day = calendar.component(.day, from: date)
-        return "预计 \(month)月\(day)日 \(timeText) 重置"
+        return "\(month)月\(day)日 \(timeText)"
     }
 }
 

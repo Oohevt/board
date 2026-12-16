@@ -357,16 +357,20 @@ struct AntigravityProvider: QuotaProvider {
         let payload = report.command?.data ?? report.response ?? report.summary ?? AgyQuotaPayload(groups: report.groups)
         guard let groups = payload.groups, !groups.isEmpty else { return nil }
 
-        // Prefer Gemini group buckets (5h + 7d); fall back to all groups if Gemini group isn't present.
-        let geminiGroups = groups.filter { group in
-            let raw = "\(group.displayName ?? "") \(group.name ?? "")".lowercased()
-            return raw.contains("gemini")
-        }
-        let targetGroups = geminiGroups.isEmpty ? groups : geminiGroups
+        // 保留全部额度池分组（如 Gemini、Claude / GPT），并固定按 Gemini -> Claude / GPT -> 其他排序
+        let orderedGroups = groups.enumerated().sorted { lhs, rhs in
+            let lRank = groupSortRank(lhs.element.displayName ?? lhs.element.name ?? "")
+            let rRank = groupSortRank(rhs.element.displayName ?? rhs.element.name ?? "")
+            if lRank != rRank { return lRank < rRank }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
 
-        var rowsWithOrder: [(Int, QuotaRow)] = []
-        for group in targetGroups {
+        var rows: [QuotaRow] = []
+        for group in orderedGroups {
             let groupName = shortGroupName(group.displayName ?? group.name ?? "")
+            let groupTag = groupName.isEmpty ? nil : groupName
+
+            var groupRowsWithOrder: [(Int, QuotaRow)] = []
             for bucket in group.buckets ?? [] {
                 if bucket.disabled == true { continue }
                 let resolvedFraction: Double? = bucket.remainingFraction ?? bucket.remaining?.remainingFraction
@@ -388,16 +392,17 @@ struct AntigravityProvider: QuotaProvider {
                     sortOrder = 2
                 }
                 let id = "agy-\(bucket.bucketId ?? bucket.id ?? label)"
-                rowsWithOrder.append((sortOrder, QuotaRow(
+                groupRowsWithOrder.append((sortOrder, QuotaRow(
                     id: id,
                     label: label,
                     remainingPercent: fraction * 100.0,
-                    resetAt: ISO8601Parser.parse(bucket.resetTime)
+                    resetAt: ISO8601Parser.parse(bucket.resetTime),
+                    group: groupTag
                 )))
             }
+            rows.append(contentsOf: groupRowsWithOrder.sorted { $0.0 < $1.0 }.map(\.1))
         }
 
-        let rows = rowsWithOrder.sorted { $0.0 < $1.0 }.map(\.1)
         guard !rows.isEmpty else { return nil }
         let resolvedPlan = BoardHTTP.formatPlanName(report.planName ?? report.accountPlan) ?? fallbackPlanTier
         return ProviderCardSnapshot(
@@ -461,11 +466,13 @@ struct AntigravityProvider: QuotaProvider {
         let orderedKeys = ["gemini", "gemini-flash", "claude", "gpt"]
         let rows = orderedKeys.compactMap { key -> QuotaRow? in
             guard let best = pools[key] else { return nil }
+            let groupTag = key.hasPrefix("gemini") ? "Gemini" : "Claude / GPT"
             return QuotaRow(
                 id: "agy-\(key)",
                 label: best.label,
                 remainingPercent: best.fraction * 100.0,
-                resetAt: best.resetAt
+                resetAt: best.resetAt,
+                group: groupTag
             )
         }
 
@@ -485,10 +492,21 @@ struct AntigravityProvider: QuotaProvider {
         )
     }
 
+    private func groupSortRank(_ raw: String) -> Int {
+        let lower = raw.lowercased()
+        if lower.contains("gemini") { return 0 }
+        if lower.contains("claude") || lower.contains("gpt") || lower.contains("3p") || lower.contains("third") {
+            return 1
+        }
+        return 2
+    }
+
     private func shortGroupName(_ raw: String) -> String {
         let lower = raw.lowercased()
         if lower.contains("gemini") { return "Gemini" }
-        if lower.contains("claude") || lower.contains("3p") || lower.contains("third") { return "Claude/GPT" }
+        if lower.contains("claude") || lower.contains("gpt") || lower.contains("3p") || lower.contains("third") {
+            return "Claude / GPT"
+        }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

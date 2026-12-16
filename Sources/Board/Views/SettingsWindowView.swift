@@ -29,7 +29,7 @@ struct SettingsWindowView: View {
     let state: AppState
 
     static let windowWidth: CGFloat = 460
-    static let windowHeight: CGFloat = 512
+    static let windowHeight: CGFloat = 566
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: SettingsTab = .providers

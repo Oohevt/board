@@ -3,6 +3,8 @@ import SwiftUI
 enum BoardPalette {
     static let accentLight = Color(red: 0.357, green: 0.494, blue: 0.537) // #5B7E89
     static let accentDark = Color(red: 0.498, green: 0.663, blue: 0.714)  // #7FA9B6
+    static let secondaryAccentLight = Color(red: 0.545, green: 0.408, blue: 0.659) // #8B68A8
+    static let secondaryAccentDark = Color(red: 0.769, green: 0.647, blue: 0.871)  // #C4A5DE
     static let lowLight = Color(red: 0.745, green: 0.231, blue: 0.212)    // #BE3B36
     static let lowDark = Color(red: 1.0, green: 0.42, blue: 0.39)         // #FF6B63
 
@@ -10,8 +12,25 @@ enum BoardPalette {
         scheme == .dark ? accentDark : accentLight
     }
 
+    static func secondaryAccent(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? secondaryAccentDark : secondaryAccentLight
+    }
+
     static func low(for scheme: ColorScheme) -> Color {
         scheme == .dark ? lowDark : lowLight
+    }
+
+    // 卡片在拖拽放大/阴影时会进入独立合成层，使用显式深浅色避免系统 Vibrancy 语义色（如 .tertiary）脱离滤镜变黑或闪烁
+    static func primaryText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.94) : Color.black.opacity(0.88)
+    }
+
+    static func secondaryText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.62) : Color.black.opacity(0.56)
+    }
+
+    static func tertiaryText(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.44) : Color.black.opacity(0.42)
     }
 }
 
@@ -20,6 +39,8 @@ struct QuotaRowView: View {
     let threshold: Double
     let isDimmed: Bool
     let now: Date
+    var displayLabel: String? = nil
+    var compact: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -33,24 +54,45 @@ struct QuotaRowView: View {
             : Color.black.opacity(0.085)
     }
 
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(row.label)
-                .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(.primary.opacity(0.92))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var resolvedLabel: String {
+        displayLabel ?? row.label
+    }
 
-            let countdown = row.countdownText(now: now)
-            if !countdown.isEmpty {
-                let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
-                Text(countdown)
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
-                    .foregroundStyle(.secondary)
+    private func resetCaption(for countdown: String) -> String {
+        if compact || countdown == "即将重置" {
+            return countdown
+        }
+        return "\(countdown) 后重置"
+    }
+
+    var body: some View {
+        let countdown = row.countdownText(now: now)
+        let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+
+        VStack(alignment: .leading, spacing: compact ? 5 : 5.5) {
+            HStack(alignment: .firstTextBaseline, spacing: compact ? 5 : 6) {
+                Text(resolvedLabel)
+                    .font(.system(size: compact ? 12 : 12.5, weight: compact ? .medium : .regular))
+                    .foregroundStyle(BoardPalette.primaryText(for: colorScheme))
                     .lineLimit(1)
-                    .fixedSize()
-                    .help(tooltip)
+                    .truncationMode(.tail)
+
+                if !countdown.isEmpty {
+                    Text(resetCaption(for: countdown))
+                        .font(.system(size: compact ? 10.5 : 11, weight: .regular).monospacedDigit())
+                        .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(tooltip)
+                }
+
+                Spacer(minLength: compact ? 4 : 6)
+
+                Text("\(Int(row.remainingPercent.rounded()))%")
+                    .font(.system(size: compact ? 13.5 : 14, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             QuotaProgressBar(
@@ -60,16 +102,8 @@ struct QuotaRowView: View {
                 lowColor: BoardPalette.low(for: colorScheme),
                 trackColor: trackColor
             )
-            .frame(width: 70, height: 4.5)
-
-            Text("\(Int(row.remainingPercent.rounded()))%")
-                .font(.system(size: 12.5, weight: isLow ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(isLow ? BoardPalette.low(for: colorScheme) : .primary.opacity(0.92))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(width: 44, alignment: .trailing)
+            .frame(height: compact ? 3.8 : 4.0)
         }
-        .frame(height: 19)
     }
 }
 
@@ -89,10 +123,10 @@ private struct QuotaProgressBar: View {
                     .fill(trackColor)
 
                 if isLow {
-                    let dotWidth = max(h, min(geo.size.width * clamped, h * 1.6))
+                    let fillWidth = max(h, geo.size.width * clamped)
                     Capsule()
                         .fill(lowColor)
-                        .frame(width: dotWidth, height: h)
+                        .frame(width: fillWidth, height: h)
                 } else if clamped > 0 {
                     let fillWidth = max(h, geo.size.width * clamped)
                     Capsule()

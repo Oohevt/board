@@ -2,6 +2,20 @@ import Foundation
 import Observation
 import ServiceManagement
 
+enum DashboardLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case bars
+    case rings
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .bars: "横条卡片"
+        case .rings: "环形仪表"
+        }
+    }
+}
+
 enum MenuBarDisplayMode: Codable, Equatable, Sendable {
     case hidden
     case lowest
@@ -47,6 +61,7 @@ final class SettingsStore {
         static let lowQuotaNotifications = "board.lowQuotaNotificationsEnabled"
         static let showLowestQuotaInMenuBar = "board.showLowestQuotaInMenuBar"
         static let menuBarDisplayMode = "board.menuBarDisplayMode"
+        static let dashboardLayoutStyle = "board.dashboardLayoutStyle"
     }
 
     var providerOrder: [ProviderID] {
@@ -101,6 +116,12 @@ final class SettingsStore {
         }
     }
 
+    var dashboardLayoutStyle: DashboardLayoutStyle {
+        didSet {
+            defaults.set(dashboardLayoutStyle.rawValue, forKey: Keys.dashboardLayoutStyle)
+        }
+    }
+
     var launchAtLogin: Bool = false
     var launchAtLoginError: String?
 
@@ -146,6 +167,14 @@ final class SettingsStore {
             self.menuBarDisplayMode = .lowest
         } else {
             self.menuBarDisplayMode = .hidden
+        }
+        if let rawStyle = defaults.string(forKey: Keys.dashboardLayoutStyle),
+           let style = DashboardLayoutStyle(rawValue: rawStyle)
+        {
+            self.dashboardLayoutStyle = style
+        } else {
+            // 默认切换到最新设计的环形仪表，用户可随时在设置中切回横条卡片
+            self.dashboardLayoutStyle = .rings
         }
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
