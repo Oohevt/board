@@ -5,6 +5,7 @@ import ServiceManagement
 enum DashboardLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case bars
     case rings
+    case liquid
 
     var id: String { rawValue }
 
@@ -12,6 +13,15 @@ enum DashboardLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable
         switch self {
         case .bars: "横条卡片"
         case .rings: "环形仪表"
+        case .liquid: "液态蓄能"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .bars: "通栏进度条卡片，支持直接拖拽排序"
+        case .rings: "关注平台置顶突出，其余按环形仪表排布"
+        case .liquid: "关注平台置顶，充液积木可拖拽排布"
         }
     }
 }
@@ -215,6 +225,23 @@ final class SettingsStore {
         reorderedVisible.remove(at: sourceIndex)
         reorderedVisible.insert(id, at: clampedDestination)
 
+        var next = providerOrder
+        var visibleCursor = 0
+        for index in next.indices where !hiddenProviders.contains(next[index]) {
+            next[index] = reorderedVisible[visibleCursor]
+            visibleCursor += 1
+        }
+        providerOrder = next
+    }
+
+    func applyVisibleOrder(_ reorderedVisible: [ProviderID]) {
+        let currentVisible = visibleProviders
+        guard reorderedVisible.count == currentVisible.count,
+              Set(reorderedVisible) == Set(currentVisible),
+              reorderedVisible != currentVisible
+        else {
+            return
+        }
         var next = providerOrder
         var visibleCursor = 0
         for index in next.indices where !hiddenProviders.contains(next[index]) {

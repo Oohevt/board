@@ -331,6 +331,22 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         refreshItem.isEnabled = !state.isRefreshing
         menu.addItem(refreshItem)
 
+        let styleSubmenu = NSMenu(title: "看板样式")
+        for style in DashboardLayoutStyle.allCases {
+            let item = NSMenuItem(
+                title: style.label,
+                action: #selector(selectDashboardStyleFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = state.settings.dashboardLayoutStyle == style ? .on : .off
+            styleSubmenu.addItem(item)
+        }
+        let styleMenuItem = NSMenuItem(title: "看板样式", action: nil, keyEquivalent: "")
+        styleMenuItem.submenu = styleSubmenu
+        menu.addItem(styleMenuItem)
+
         let settingsItem = NSMenuItem(
             title: "偏好设置…",
             action: #selector(openSettingsFromMenu),
@@ -355,6 +371,15 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc private func triggerRefreshFromMenu() {
         state.triggerRefresh()
+    }
+
+    @objc private func selectDashboardStyleFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = DashboardLayoutStyle(rawValue: raw)
+        else {
+            return
+        }
+        state.settings.dashboardLayoutStyle = style
     }
 
     @objc private func openSettingsFromMenu() {
@@ -512,6 +537,10 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
             if event.keyCode == 53 && flags.isEmpty { // Escape
+                if self.state.isDraggingDashboardCard {
+                    self.state.cancelDashboardDragToken += 1
+                    return nil
+                }
                 self.closePopover(restorePreviousApp: true)
                 return nil
             }

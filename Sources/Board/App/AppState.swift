@@ -10,6 +10,8 @@ final class AppState {
     var isRefreshing: Bool = false
     var lastUpdatedAt: Date?
     var now: Date = Date()
+    var isDraggingDashboardCard: Bool = false
+    var cancelDashboardDragToken: Int = 0
 
     private var refreshLoopTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?

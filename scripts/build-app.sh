@@ -4,13 +4,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Board"
 BUNDLE_ID="com.board.quota"
-APP_VERSION="${BOARD_VERSION:-0.2.0}"
-BUILD_NUMBER="${BOARD_BUILD_NUMBER:-2}"
+APP_VERSION="${BOARD_VERSION:-0.3.0}"
+BUILD_NUMBER="${BOARD_BUILD_NUMBER:-3}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
 DO_INSTALL=0
 DO_RELEASE=0
+SIGN_IDENTITY="${BOARD_SIGN_IDENTITY:-}"
 
 usage() {
   cat <<EOF
@@ -20,6 +21,7 @@ Options:
   --install          Build and install to /Applications/$APP_NAME.app, then launch
   --release, --zip   Also package dist/$APP_NAME-v<version>-<arch>.zip for GitHub Releases
   --version <ver>    Override app version (default: $APP_VERSION)
+  --sign <identity>  Code signing identity (or set BOARD_SIGN_IDENTITY; '-' for ad-hoc)
   -h, --help         Show this help message
 EOF
 }
@@ -40,6 +42,14 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       APP_VERSION="$2"
+      shift 2
+      ;;
+    --sign)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --sign requires a value" >&2
+        exit 1
+      fi
+      SIGN_IDENTITY="$2"
       shift 2
       ;;
     -h|--help)
@@ -104,8 +114,42 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+resolve_sign_identity() {
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    echo "$SIGN_IDENTITY"
+    return
+  fi
+
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+
+  local dev_id
+  dev_id="$(printf '%s\n' "$identities" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+  if [[ -n "$dev_id" ]]; then
+    echo "$dev_id"
+    return
+  fi
+
+  if [[ "$DO_RELEASE" -eq 0 ]]; then
+    local apple_dev
+    apple_dev="$(printf '%s\n' "$identities" | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)"
+    if [[ -n "$apple_dev" ]]; then
+      echo "$apple_dev"
+      return
+    fi
+  fi
+
+  echo "-"
+}
+
+RESOLVED_SIGN_IDENTITY="$(resolve_sign_identity)"
+if [[ "$RESOLVED_SIGN_IDENTITY" == "-" ]]; then
+  echo "==> Ad-hoc signing $APP_BUNDLE..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+else
+  echo "==> Signing $APP_BUNDLE with: $RESOLVED_SIGN_IDENTITY"
+  codesign --force --deep --options runtime --sign "$RESOLVED_SIGN_IDENTITY" "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 if [[ "$DO_RELEASE" -eq 1 ]]; then
@@ -125,6 +169,7 @@ if [[ "$DO_INSTALL" -eq 1 ]]; then
     pgrep -x "$APP_NAME" >/dev/null 2>&1 || break
     sleep 0.2
   done
+  rm -rf "/Applications/$APP_NAME.app"
   ditto "$APP_BUNDLE" "/Applications/$APP_NAME.app"
   open "/Applications/$APP_NAME.app"
   echo "==> Installed and launched /Applications/$APP_NAME.app"

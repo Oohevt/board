@@ -76,19 +76,16 @@ struct SettingsGeneralPageView: View {
     }
 
     private var dashboardStyleRow: some View {
-        HStack {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("看板卡片样式")
                     .font(.system(size: 13, weight: .medium))
-                Text(
-                    state.settings.dashboardLayoutStyle == .rings
-                        ? "关注平台置顶突出，其余按环形仪表排布"
-                        : "通栏进度条卡片，支持直接拖拽排序"
-                )
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                Text(state.settings.dashboardLayoutStyle.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            Spacer(minLength: 4)
             SegmentedPill(
                 options: DashboardLayoutStyle.allCases,
                 selection: Binding(
