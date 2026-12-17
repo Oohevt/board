@@ -475,6 +475,7 @@ struct MenuBarPopoverView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 10, weight: .medium))
+                            .offset(y: -1)
                             .symbolEffect(.rotate, options: .repeating, isActive: state.isRefreshing)
                     }
                     .buttonStyle(LiquidDockIconButtonStyle())

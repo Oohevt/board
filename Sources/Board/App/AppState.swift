@@ -234,6 +234,11 @@ final class AppState {
         }
 
         let elapsed = current.timeIntervalSince(lastUpdatedAt)
+        if settings.refreshOnOpen && elapsed >= 20 {
+            triggerRefresh()
+            return
+        }
+
         let visible = settings.visibleProviders
 
         let hasDegraded = visible.contains { id in

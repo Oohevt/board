@@ -66,6 +66,7 @@ final class SettingsStore {
         static let providerOrder = "board.providerOrder"
         static let hiddenProviders = "board.hiddenProviders"
         static let refreshInterval = "board.refreshIntervalSeconds"
+        static let refreshOnOpen = "board.refreshOnOpen"
         static let lowThreshold = "board.lowQuotaThreshold"
         static let toggleHotKey = "board.toggleHotKey"
         static let lowQuotaNotifications = "board.lowQuotaNotificationsEnabled"
@@ -89,6 +90,12 @@ final class SettingsStore {
     var refreshInterval: RefreshIntervalOption {
         didSet {
             defaults.set(refreshInterval.rawValue, forKey: Keys.refreshInterval)
+        }
+    }
+
+    var refreshOnOpen: Bool {
+        didSet {
+            defaults.set(refreshOnOpen, forKey: Keys.refreshOnOpen)
         }
     }
 
@@ -154,6 +161,12 @@ final class SettingsStore {
             self.refreshInterval = option
         } else {
             self.refreshInterval = .fiveMinutes
+        }
+
+        if defaults.object(forKey: Keys.refreshOnOpen) != nil {
+            self.refreshOnOpen = defaults.bool(forKey: Keys.refreshOnOpen)
+        } else {
+            self.refreshOnOpen = true
         }
 
         let savedThreshold = defaults.double(forKey: Keys.lowThreshold)

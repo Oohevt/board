@@ -25,6 +25,8 @@ struct SettingsGeneralPageView: View {
             VStack(spacing: 0) {
                 refreshIntervalRow
                 SettingsDivider(color: subtleBorder)
+                refreshOnOpenRow
+                SettingsDivider(color: subtleBorder)
                 lowThresholdRow
                 SettingsDivider(color: subtleBorder)
                 notificationRow
@@ -144,6 +146,28 @@ struct SettingsGeneralPageView: View {
                 ),
                 label: \.label
             )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var refreshOnOpenRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("打开看板时自动刷新")
+                    .font(.system(size: 13, weight: .medium))
+                Text("展开时在后台静默更新，距上次满 20 秒生效")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { state.settings.refreshOnOpen },
+                set: { state.settings.refreshOnOpen = $0 }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
