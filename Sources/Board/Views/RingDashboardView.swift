@@ -34,7 +34,7 @@ struct RingDashboardView: View {
                         isHighlighted: highlighted
                     )
                 case .pair(let leftID, let rightID):
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
                         RingHalfTileCard(
                             providerID: leftID,
                             snapshot: snapshots[leftID],
@@ -133,8 +133,8 @@ private struct RingFullWidthCard: View {
 
     private var dividerColor: Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.085)
-            : Color.black.opacity(0.065)
+            ? Color.white.opacity(0.13)
+            : Color.black.opacity(0.11)
     }
 
     private var planChipBackground: Color {
@@ -182,20 +182,13 @@ private struct RingFullWidthCard: View {
                 .lineLimit(1)
 
             if let plan = snapshot?.planTier, !plan.isEmpty {
-                if isHighlighted {
-                    Text(plan)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
-                        .lineLimit(1)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(planChipBackground))
-                } else {
-                    Text(plan)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
-                        .lineLimit(1)
-                }
+                Text(plan)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(planChipBackground))
             }
 
             Spacer(minLength: 6)
@@ -251,28 +244,32 @@ private struct RingFullWidthCard: View {
         }
     }
 
-    // 1. 多分组双池四环（如 Antigravity 的 Gemini | Claude / GPT）
+    // 1. 多分组双池四环（如 Antigravity 的默认池 | Claude / GPT）
     private func multiPoolBody(sections: [PoolSection], isDimmed: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 if index > 0 {
                     Rectangle()
                         .fill(dividerColor)
-                        .frame(width: 0.5, height: 76)
-                        .padding(.top, 8)
+                        .frame(width: 0.5, height: 74)
+                        .padding(.top, 21)
                 }
 
                 let poolColor = index == 0
                     ? BoardPalette.accent(for: colorScheme)
                     : BoardPalette.secondaryAccent(for: colorScheme)
+                let hideDefaultGroupTitle = providerID == .antigravity
+                    && section.title.caseInsensitiveCompare("Gemini") == .orderedSame
 
                 VStack(spacing: 7) {
-                    Text(section.title)
+                    Text(hideDefaultGroupTitle ? " " : section.title)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
                         .lineLimit(1)
+                        .opacity(hideDefaultGroupTitle ? 0 : 1)
+                        .accessibilityHidden(hideDefaultGroupTitle)
 
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 8) {
                         ForEach(section.rows) { row in
                             compactRingColumn(
                                 row: row,
@@ -303,16 +300,18 @@ private struct RingFullWidthCard: View {
         return VStack(spacing: 4.5) {
             QuotaRingGauge(
                 fraction: row.remainingPercent / 100.0,
-                size: 42,
-                lineWidth: 3.8,
+                size: 46,
+                lineWidth: 3.6,
                 color: isLow ? BoardPalette.low(for: colorScheme) : healthyColor,
                 isLow: isLow
             ) {
-                Text("\(pct)")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(
-                        isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
-                    )
+                RingPercentText(
+                    percent: pct,
+                    numberSize: 11.5,
+                    percentSize: 8.5,
+                    weight: .semibold,
+                    color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
+                )
             }
 
             VStack(spacing: 1) {
@@ -320,13 +319,13 @@ private struct RingFullWidthCard: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
                     .lineLimit(1)
-                if !countdown.isEmpty {
-                    Text(countdown)
-                        .font(.system(size: 10, weight: .regular).monospacedDigit())
-                        .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
-                        .lineLimit(1)
-                        .help(tooltip)
-                }
+
+                Text(countdown.isEmpty ? " " : countdown)
+                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
+                    .lineLimit(1)
+                    .opacity(countdown.isEmpty ? 0 : 1)
+                    .help(tooltip)
             }
         }
     }
@@ -342,27 +341,33 @@ private struct RingFullWidthCard: View {
                     ? ""
                     : (countdown == "即将重置" ? countdown : "\(countdown) 后重置")
                 let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+                let displayLabel = (providerID == .antigravity && row.group?.caseInsensitiveCompare("Gemini") == .orderedSame)
+                    ? row.labelWithinGroup
+                    : row.label
 
-                HStack(spacing: 9) {
+                HStack(spacing: 7.5) {
                     QuotaRingGauge(
                         fraction: row.remainingPercent / 100.0,
-                        size: 38,
-                        lineWidth: 3.6,
+                        size: 42,
+                        lineWidth: 3.5,
                         color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.accent(for: colorScheme),
                         isLow: isLow
                     ) {
-                        Text("\(pct)")
-                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(
-                                isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
-                            )
+                        RingPercentText(
+                            percent: pct,
+                            numberSize: 10.5,
+                            percentSize: 8,
+                            weight: .semibold,
+                            color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
+                        )
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(row.label)
+                        Text(displayLabel)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(BoardPalette.primaryText(for: colorScheme))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.9)
                             .truncationMode(.tail)
 
                         if !resetText.isEmpty {
@@ -370,6 +375,7 @@ private struct RingFullWidthCard: View {
                                 .font(.system(size: 10, weight: .regular).monospacedDigit())
                                 .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.9)
                                 .help(tooltip)
                         }
                     }
@@ -385,45 +391,50 @@ private struct RingFullWidthCard: View {
         }
     }
 
-    // 3. 单窗口饱满横卡（解法二：左大环 + 右侧「周期·已用」与「具体重置时间」两块小卡）
+    // 3. 单窗口饱满横卡（左大环含周期 + 右侧「距离重置」与「重置时间」两块小卡）
     private func balancedSingleBody(row: QuotaRow, isDimmed: Bool) -> some View {
         let isLow = !isDimmed && row.remainingPercent < threshold
         let remaining = Int(row.remainingPercent.rounded())
-        let used = max(0, 100 - remaining)
         let countdown = row.countdownText(now: now)
-        let countdownCaption = countdown.isEmpty
-            ? "重置时间"
-            : (countdown == "即将重置" ? "即将重置" : "\(countdown) 后重置")
+        let countdownValue = countdown.isEmpty ? "—" : countdown
         let resetAbsolute = row.resetAt.map { DurationFormatter.shortResetTimestamp(for: $0, now: now) }
-            ?? (countdown.isEmpty ? "—" : countdown)
+            ?? "—"
 
-        return HStack(spacing: 13) {
+        return HStack(spacing: 12) {
             QuotaRingGauge(
                 fraction: row.remainingPercent / 100.0,
-                size: 56,
-                lineWidth: 4.8,
+                size: 58,
+                lineWidth: 4.5,
                 color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.accent(for: colorScheme),
                 isLow: isLow
             ) {
-                Text("\(remaining)%")
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
-                    .foregroundStyle(
-                        isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
+                VStack(spacing: 0.5) {
+                    RingPercentText(
+                        percent: remaining,
+                        numberSize: 13.5,
+                        percentSize: 9.5,
+                        weight: .bold,
+                        color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
                     )
+                    Text(row.label)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
+                        .lineLimit(1)
+                }
             }
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("周期 · 已用")
+                    Text("距离重置")
                         .font(.system(size: 10))
                         .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
                         .lineLimit(1)
-                    Text("\(row.label) · \(used)%")
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    Text(countdownValue)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundStyle(BoardPalette.primaryText(for: colorScheme))
                         .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 78, alignment: .leading)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 8)
                 .background(
@@ -432,15 +443,15 @@ private struct RingFullWidthCard: View {
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(countdownCaption)
-                        .font(.system(size: 10).monospacedDigit())
+                    Text("重置时间")
+                        .font(.system(size: 10))
                         .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
                         .lineLimit(1)
                     Text(resetAbsolute)
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundStyle(BoardPalette.primaryText(for: colorScheme))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.9)
+                        .minimumScaleFactor(0.92)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 9)
@@ -527,6 +538,12 @@ private struct RingHalfTileCard: View {
             : Color.black.opacity(0.065)
     }
 
+    private var planChipBackground: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.085)
+            : Color.black.opacity(0.055)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 5) {
@@ -539,9 +556,12 @@ private struct RingHalfTileCard: View {
 
                 if let plan = snapshot?.planTier, !plan.isEmpty {
                     Text(plan)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
                         .lineLimit(1)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(planChipBackground))
                 }
 
                 Spacer(minLength: 2)
@@ -557,16 +577,18 @@ private struct RingHalfTileCard: View {
                 VStack(spacing: 5.5) {
                     QuotaRingGauge(
                         fraction: row.remainingPercent / 100.0,
-                        size: 52,
-                        lineWidth: 4.4,
+                        size: 54,
+                        lineWidth: 4.2,
                         color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.accent(for: colorScheme),
                         isLow: isLow
                     ) {
-                        Text("\(pct)%")
-                            .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(
-                                isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
-                            )
+                        RingPercentText(
+                            percent: pct,
+                            numberSize: 13.5,
+                            percentSize: 9.5,
+                            weight: .semibold,
+                            color: isLow ? BoardPalette.low(for: colorScheme) : BoardPalette.primaryText(for: colorScheme)
+                        )
                     }
 
                     VStack(spacing: 1) {
@@ -574,13 +596,13 @@ private struct RingHalfTileCard: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
                             .lineLimit(1)
-                        if !countdown.isEmpty {
-                            Text(countdown)
-                                .font(.system(size: 10, weight: .regular).monospacedDigit())
-                                .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
-                                .lineLimit(1)
-                                .help(tooltip)
-                        }
+
+                        Text(countdown.isEmpty ? " " : countdown)
+                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                            .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
+                            .lineLimit(1)
+                            .opacity(countdown.isEmpty ? 0 : 1)
+                            .help(tooltip)
                     }
                 }
                 .opacity(snapshot.isDimmed ? 0.56 : 1.0)
@@ -602,6 +624,27 @@ private struct RingHalfTileCard: View {
 
 // MARK: - Shared Ring & Status Badge
 
+private struct RingPercentText: View {
+    let percent: Int
+    let numberSize: CGFloat
+    let percentSize: CGFloat
+    let weight: Font.Weight
+    let color: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0.5) {
+            Text("\(percent)")
+                .font(.system(size: numberSize, weight: weight).monospacedDigit())
+            Text("%")
+                .font(.system(size: percentSize, weight: .medium))
+                .opacity(0.75)
+        }
+        .foregroundStyle(color)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+    }
+}
+
 private struct QuotaRingGauge<Center: View>: View {
     let fraction: Double
     let size: CGFloat
@@ -620,24 +663,29 @@ private struct QuotaRingGauge<Center: View>: View {
 
     var body: some View {
         let clamped = max(0, min(1, fraction))
+        let inset = lineWidth / 2
         ZStack {
             Circle()
                 .stroke(trackColor, lineWidth: lineWidth)
+                .padding(inset)
 
             if clamped >= 0.995 {
                 Circle()
                     .stroke(color, lineWidth: lineWidth)
+                    .padding(inset)
             } else if clamped > 0.005 {
                 Circle()
                     .trim(from: 0, to: max(0.02, clamped))
                     .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .padding(inset)
             } else if isLow {
                 // 0% 耗尽时在顶部 12 点位置留一个精致红点提示
                 Circle()
                     .trim(from: 0, to: 0.001)
                     .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .padding(inset)
             }
 
             center()

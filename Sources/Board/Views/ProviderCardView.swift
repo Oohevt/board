@@ -251,15 +251,20 @@ struct ProviderCardView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 5) {
-                        Text(section.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
+                    let hideDefaultGroupTitle = providerID == .antigravity
+                        && section.title.caseInsensitiveCompare("Gemini") == .orderedSame
 
-                        if !isDimmed && section.rows.contains(where: { $0.remainingPercent < threshold }) {
-                            Circle()
-                                .fill(BoardPalette.low(for: colorScheme))
-                                .frame(width: 5, height: 5)
+                    if !hideDefaultGroupTitle {
+                        HStack(spacing: 5) {
+                            Text(section.title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BoardPalette.secondaryText(for: colorScheme))
+
+                            if !isDimmed && section.rows.contains(where: { $0.remainingPercent < threshold }) {
+                                Circle()
+                                    .fill(BoardPalette.low(for: colorScheme))
+                                    .frame(width: 5, height: 5)
+                            }
                         }
                     }
 

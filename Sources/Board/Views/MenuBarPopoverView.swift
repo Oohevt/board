@@ -158,7 +158,8 @@ struct MenuBarPopoverView: View {
             }
 
             footer
-                .padding(.horizontal, 18)
+                .padding(.leading, 16)
+                .padding(.trailing, 14)
                 .padding(.bottom, 14)
         }
         .frame(width: Self.popoverWidth)
