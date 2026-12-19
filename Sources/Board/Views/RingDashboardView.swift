@@ -337,9 +337,13 @@ private struct RingFullWidthCard: View {
                 let isLow = !isDimmed && row.remainingPercent < threshold
                 let pct = Int(row.remainingPercent.rounded())
                 let countdown = row.countdownText(now: now)
-                let resetText = countdown.isEmpty
-                    ? ""
-                    : (countdown == "即将重置" ? countdown : "\(countdown) 后重置")
+                let resetText: String = if let detail = row.detailText, !detail.isEmpty {
+                    detail
+                } else if countdown.isEmpty {
+                    ""
+                } else {
+                    countdown == "即将重置" ? countdown : "\(countdown) 后重置"
+                }
                 let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
                 let displayLabel = (providerID == .antigravity && row.group?.caseInsensitiveCompare("Gemini") == .orderedSame)
                     ? row.labelWithinGroup

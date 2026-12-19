@@ -73,6 +73,11 @@ final class SettingsStore {
         static let showLowestQuotaInMenuBar = "board.showLowestQuotaInMenuBar"
         static let menuBarDisplayMode = "board.menuBarDisplayMode"
         static let dashboardLayoutStyle = "board.dashboardLayoutStyle"
+        static let openAIMonthlyBudgetUSD = "board.openAIMonthlyBudgetUSD"
+        static let openAICostOffsetUSD = "board.openAICostOffsetUSD"
+        static let openAICostOffsetCycleStart = "board.openAICostOffsetCycleStart"
+        static let openAILastRawSpentUSD = "board.openAILastRawSpentUSD"
+        static let openAILastCycleStart = "board.openAILastCycleStart"
     }
 
     var providerOrder: [ProviderID] {
@@ -139,6 +144,71 @@ final class SettingsStore {
         }
     }
 
+    var openAIMonthlyBudgetUSD: Double {
+        didSet {
+            let clamped = max(1, openAIMonthlyBudgetUSD)
+            if clamped != openAIMonthlyBudgetUSD {
+                openAIMonthlyBudgetUSD = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.openAIMonthlyBudgetUSD)
+        }
+    }
+
+    nonisolated static var storedOpenAIMonthlyBudgetUSD: Double {
+        let value = UserDefaults.standard.double(forKey: "board.openAIMonthlyBudgetUSD")
+        return value > 0 ? value : 100
+    }
+
+    var openAICostOffsetUSD: Double {
+        didSet {
+            defaults.set(openAICostOffsetUSD, forKey: Keys.openAICostOffsetUSD)
+        }
+    }
+
+    var openAICostOffsetCycleStart: Double {
+        didSet {
+            defaults.set(openAICostOffsetCycleStart, forKey: Keys.openAICostOffsetCycleStart)
+        }
+    }
+
+    var hasActiveOpenAICalibration: Bool {
+        abs(openAICostOffsetUSD) > 0.001 && openAICostOffsetCycleStart > 0
+    }
+
+    nonisolated static func recordOpenAIRawCost(spentUSD: Double, cycleStart: Date) {
+        let ud = UserDefaults.standard
+        ud.set(spentUSD, forKey: "board.openAILastRawSpentUSD")
+        ud.set(cycleStart.timeIntervalSince1970, forKey: "board.openAILastCycleStart")
+    }
+
+    /// 返回当前计费周期内有效的抵扣差额；进入新周期后自动失效。
+    nonisolated static func storedOpenAICostOffset(for cycleStart: Date) -> Double {
+        let ud = UserDefaults.standard
+        let savedStart = ud.double(forKey: "board.openAICostOffsetCycleStart")
+        guard savedStart > 0, abs(savedStart - cycleStart.timeIntervalSince1970) <= 3600 else {
+            return 0
+        }
+        return ud.double(forKey: "board.openAICostOffsetUSD")
+    }
+
+    func calibrateOpenAIRemainingUSD(_ actualRemainingUSD: Double) -> Double? {
+        let ud = UserDefaults.standard
+        let lastCycleStart = ud.double(forKey: Keys.openAILastCycleStart)
+        guard lastCycleStart > 0 else { return nil }
+        let lastRawSpent = ud.double(forKey: Keys.openAILastRawSpentUSD)
+        let actualSpent = openAIMonthlyBudgetUSD - actualRemainingUSD
+        let offset = ((lastRawSpent - actualSpent) * 100).rounded() / 100
+        openAICostOffsetUSD = offset
+        openAICostOffsetCycleStart = lastCycleStart
+        return offset
+    }
+
+    func clearOpenAICalibration() {
+        openAICostOffsetUSD = 0
+        openAICostOffsetCycleStart = 0
+    }
+
     var launchAtLogin: Bool = false
     var launchAtLoginError: String?
 
@@ -199,6 +269,10 @@ final class SettingsStore {
             // 默认切换到最新设计的环形仪表，用户可随时在设置中切回横条卡片
             self.dashboardLayoutStyle = .rings
         }
+        let savedBudget = defaults.double(forKey: Keys.openAIMonthlyBudgetUSD)
+        self.openAIMonthlyBudgetUSD = savedBudget > 0 ? savedBudget : 100
+        self.openAICostOffsetUSD = defaults.double(forKey: Keys.openAICostOffsetUSD)
+        self.openAICostOffsetCycleStart = defaults.double(forKey: Keys.openAICostOffsetCycleStart)
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 

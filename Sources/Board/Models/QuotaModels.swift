@@ -43,6 +43,8 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
     let resetAt: Date?
     let resetFallbackText: String?
     let group: String?
+    let detailText: String?
+    let isCompactStrip: Bool?
 
     init(
         id: String,
@@ -50,7 +52,9 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         remainingPercent: Double,
         resetAt: Date? = nil,
         resetFallbackText: String? = nil,
-        group: String? = nil
+        group: String? = nil,
+        detailText: String? = nil,
+        isCompactStrip: Bool? = nil
     ) {
         self.id = id
         self.label = label
@@ -58,6 +62,12 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         self.resetAt = resetAt
         self.resetFallbackText = resetFallbackText
         self.group = group
+        self.detailText = detailText
+        self.isCompactStrip = isCompactStrip
+    }
+
+    var isSlimStrip: Bool {
+        isCompactStrip == true
     }
 
     /// 当卡片按 group 分组展示时，去掉行标签里重复的分组前缀（如 "Gemini · 5h" -> "5h"）。

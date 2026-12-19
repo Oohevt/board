@@ -37,6 +37,12 @@ struct SettingsWindowView: View {
     @State private var manualCookieDraft: String = ""
     @State private var hasStoredCookie: Bool = false
     @State private var cookieFeedback: String?
+    @State private var openAIKeyDraft: String = ""
+    @State private var hasStoredOpenAIKey: Bool = false
+    @State private var openAIBudgetDraft: String = "100"
+    @State private var openAICalibrateDraft: String = ""
+    @State private var openAIFeedback: String?
+    @State private var openAIFeedbackIsError: Bool = false
     @State private var hotKeyValidationMessage: String?
 
     private var accentColor: Color {
@@ -99,10 +105,18 @@ struct SettingsWindowView: View {
         .ignoresSafeArea(.container, edges: .top)
         .tint(accentColor)
         .task {
-            let stored = await Task.detached(priority: .utility) {
-                KeychainStore.read(.cursorManualCookie) != nil
+            let budget = state.settings.openAIMonthlyBudgetUSD
+            openAIBudgetDraft = budget.truncatingRemainder(dividingBy: 1) == 0
+                ? String(format: "%.0f", budget)
+                : String(format: "%.2f", budget)
+            let (cookieStored, openAIStored) = await Task.detached(priority: .utility) {
+                (
+                    KeychainStore.read(.cursorManualCookie) != nil,
+                    KeychainStore.read(.openaiAdminKey) != nil
+                )
             }.value
-            hasStoredCookie = stored
+            hasStoredCookie = cookieStored
+            hasStoredOpenAIKey = openAIStored
         }
         .onChange(of: selectedTab) { _, newTab in
             if newTab != .general && state.settings.isRecordingHotKey {
@@ -263,7 +277,7 @@ struct SettingsWindowView: View {
                 VStack(spacing: 7) {
                     credentialStatusRow(id: .cursor, path: "Cursor state.vscdb → Grok Bot 凭证")
                     credentialStatusRow(id: .grokBot, path: "共享会话 → Grok Bot 本地")
-                    credentialStatusRow(id: .codex, path: "~/.codex/auth.json")
+                    credentialStatusRow(id: .codex, path: hasStoredOpenAIKey ? "~/.codex/auth.json + Admin Key" : "~/.codex/auth.json")
                     credentialStatusRow(id: .antigravity, path: "桌面端 → agy CLI → 缓存")
                 }
             }
@@ -332,7 +346,202 @@ struct SettingsWindowView: View {
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(panelFill))
+
+            openAIAPICredentialCard
         }
+    }
+
+    private var openAIAPICredentialCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Codex / OpenAI API 额度")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                if hasStoredOpenAIKey {
+                    Text("已启用只读密钥")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(accentColor.opacity(0.14)))
+                }
+            }
+
+            Text("在 platform.openai.com → Organization → Admin keys 新建，仅勾选 Usage 只读权限（不调模型、不产生费用）。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            SecureField("粘贴 sk-admin- 只读密钥（安全存至钥匙串）", text: $openAIKeyDraft)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12))
+
+            HStack(spacing: 8) {
+                Text("每月总额")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 3) {
+                    Text("$")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("100", text: $openAIBudgetDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12).monospacedDigit())
+                        .frame(width: 66)
+                        .onSubmit {
+                            applyOpenAIBudget(refresh: true)
+                        }
+                }
+
+                Spacer()
+
+                if hasStoredOpenAIKey {
+                    Button("清除") {
+                        KeychainStore.delete(.openaiAdminKey)
+                        hasStoredOpenAIKey = false
+                        openAIFeedbackIsError = false
+                        openAIFeedback = "已移除"
+                        state.triggerRefresh()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Button("保存") {
+                    saveOpenAIAdminKey()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(
+                    openAIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && !isBudgetDraftChanged
+                )
+            }
+
+            if hasStoredOpenAIKey {
+                HStack(spacing: 8) {
+                    Text("校准余额")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 3) {
+                        Text("$")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        TextField("实际剩余", text: $openAICalibrateDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12).monospacedDigit())
+                            .frame(width: 66)
+                            .onSubmit {
+                                applyOpenAICalibration()
+                            }
+                    }
+
+                    Button("对齐") {
+                        applyOpenAICalibration()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(openAICalibrateDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Spacer()
+
+                    if state.settings.hasActiveOpenAICalibration {
+                        Text(String(format: "抵扣 $%.2f", state.settings.openAICostOffsetUSD))
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("重置") {
+                            state.settings.clearOpenAICalibration()
+                            openAIFeedbackIsError = false
+                            openAIFeedback = "已清除校准并刷新"
+                            state.triggerRefresh()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let feedback = openAIFeedback {
+                Text(feedback)
+                    .font(.system(size: 11))
+                    .foregroundStyle(openAIFeedbackIsError ? BoardPalette.low(for: colorScheme) : .secondary)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(panelFill))
+    }
+
+    private var isBudgetDraftChanged: Bool {
+        guard let parsed = Double(openAIBudgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parsed >= 1
+        else { return false }
+        return abs(parsed - state.settings.openAIMonthlyBudgetUSD) > 0.001
+    }
+
+    @discardableResult
+    private func applyOpenAIBudget(refresh: Bool) -> Bool {
+        let trimmed = openAIBudgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Double(trimmed), parsed >= 1 else {
+            openAIFeedbackIsError = true
+            openAIFeedback = "请输入大于 0 的美元总额"
+            return false
+        }
+        state.settings.openAIMonthlyBudgetUSD = parsed
+        openAIBudgetDraft = parsed.truncatingRemainder(dividingBy: 1) == 0
+            ? String(format: "%.0f", parsed)
+            : String(format: "%.2f", parsed)
+        if refresh {
+            openAIFeedbackIsError = false
+            openAIFeedback = "总额已更新并刷新"
+            state.triggerRefresh()
+        }
+        return true
+    }
+
+    private func saveOpenAIAdminKey() {
+        let trimmedKey = openAIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.isEmpty {
+            _ = applyOpenAIBudget(refresh: true)
+            return
+        }
+        if trimmedKey.hasPrefix("sk-proj-") {
+            openAIFeedbackIsError = true
+            openAIFeedback = "普通 sk-proj- 无法查账单，请使用 sk-admin- 只读密钥"
+            return
+        }
+        guard applyOpenAIBudget(refresh: false) else { return }
+
+        if KeychainStore.save(trimmedKey, for: .openaiAdminKey) {
+            hasStoredOpenAIKey = true
+            openAIKeyDraft = ""
+            openAIFeedbackIsError = false
+            openAIFeedback = "已保存并刷新"
+            state.triggerRefresh()
+        } else {
+            openAIFeedbackIsError = true
+            openAIFeedback = "钥匙串写入失败"
+        }
+    }
+
+    private func applyOpenAICalibration() {
+        let trimmed = openAICalibrateDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let actualRemaining = Double(trimmed), actualRemaining >= 0 else {
+            openAIFeedbackIsError = true
+            openAIFeedback = "请输入首页显示的剩余美元数"
+            return
+        }
+        guard let offset = state.settings.calibrateOpenAIRemainingUSD(actualRemaining) else {
+            openAIFeedbackIsError = true
+            openAIFeedback = "请先刷新一次账单后再对齐"
+            return
+        }
+        openAICalibrateDraft = ""
+        openAIFeedbackIsError = false
+        openAIFeedback = String(format: "已对齐至 $%.2f（本周期抵扣 $%.2f，下周期自动清零）", actualRemaining, offset)
+        state.triggerRefresh()
     }
 
     private func credentialStatusRow(id: ProviderID, path: String) -> some View {

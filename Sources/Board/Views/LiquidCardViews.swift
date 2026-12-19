@@ -234,22 +234,37 @@ struct LiquidFullWidthCard: View {
     private var cardBody: some View {
         if let snapshot {
             if !snapshot.rows.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let sections = LiquidPoolSection.extract(from: snapshot.rows) {
+                let primaryRows = snapshot.rows.filter { !$0.isSlimStrip }
+                let slimRows = snapshot.rows.filter { $0.isSlimStrip }
+                VStack(alignment: .leading, spacing: 6.5) {
+                    if let sections = LiquidPoolSection.extract(from: primaryRows) {
                         multiPoolTanks(sections: sections, isDimmed: snapshot.isDimmed)
-                    } else if snapshot.rows.count == 2 {
-                        fullDualTanks(rows: snapshot.rows, isDimmed: snapshot.isDimmed)
-                    } else if snapshot.rows.count == 1, let single = snapshot.rows.first {
+                    } else if primaryRows.count == 2 {
+                        fullDualTanks(rows: primaryRows, isDimmed: snapshot.isDimmed)
+                    } else if primaryRows.count == 1, let single = primaryRows.first {
                         LiquidHorizontalTank(
                             label: single.label,
                             row: single,
                             threshold: threshold,
                             isDimmed: snapshot.isDimmed,
                             now: now,
-                            height: 54
+                            height: slimRows.isEmpty ? 54 : 50
                         )
-                    } else {
-                        fallbackTanksGrid(rows: snapshot.rows, isDimmed: snapshot.isDimmed)
+                    } else if !primaryRows.isEmpty {
+                        fallbackTanksGrid(rows: primaryRows, isDimmed: snapshot.isDimmed)
+                    }
+
+                    if !slimRows.isEmpty {
+                        VStack(spacing: 5) {
+                            ForEach(slimRows) { row in
+                                LiquidSlimStripTank(
+                                    row: row,
+                                    threshold: threshold,
+                                    isDimmed: snapshot.isDimmed,
+                                    now: now
+                                )
+                            }
+                        }
                     }
 
                     if !snapshot.extraMetrics.isEmpty {
@@ -382,8 +397,10 @@ struct LiquidCompactDualCard: View {
             .padding(.bottom, 7)
 
             if let snapshot, !snapshot.rows.isEmpty {
-                VStack(spacing: 7) {
-                    ForEach(snapshot.rows) { row in
+                let primaryRows = snapshot.rows.filter { !$0.isSlimStrip }
+                let slimRows = snapshot.rows.filter { $0.isSlimStrip }
+                VStack(spacing: 6) {
+                    ForEach(primaryRows) { row in
                         LiquidHorizontalTank(
                             label: row.label,
                             row: row,
@@ -391,6 +408,15 @@ struct LiquidCompactDualCard: View {
                             isDimmed: snapshot.isDimmed,
                             now: now,
                             height: 52,
+                            compact: true
+                        )
+                    }
+                    ForEach(slimRows) { row in
+                        LiquidSlimStripTank(
+                            row: row,
+                            threshold: threshold,
+                            isDimmed: snapshot.isDimmed,
+                            now: now,
                             compact: true
                         )
                     }
@@ -809,6 +835,82 @@ private struct LiquidHorizontalTank: View {
             )
         }
         .help(tooltip)
+    }
+}
+
+private struct LiquidSlimStripTank: View {
+    let row: QuotaRow
+    let threshold: Double
+    let isDimmed: Bool
+    let now: Date
+    var compact: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isLow = !isDimmed && row.remainingPercent < threshold
+        let fraction = row.remainingPercent / 100.0
+        let pct = Int(row.remainingPercent.rounded())
+        let countdown = row.countdownText(now: now)
+        let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : .periwinkle)
+        let tooltip = buildTooltip()
+
+        HStack(spacing: compact ? 5 : 6) {
+            Text(row.label)
+                .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
+                .foregroundStyle(LiquidPalette.primaryInk(for: colorScheme))
+                .lineLimit(1)
+
+            if let detail = row.detailText, !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: compact ? 9.5 : 10, weight: .regular).monospacedDigit())
+                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 4)
+
+            if !compact && !countdown.isEmpty {
+                Text(countdown)
+                    .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
+                    .lineLimit(1)
+            }
+
+            LiquidPercentText(
+                percent: pct,
+                numberSize: compact ? 11.5 : 12.5,
+                percentSize: 8.5,
+                color: tone.numeralColor(for: colorScheme)
+            )
+        }
+        .padding(.horizontal, compact ? 8.5 : 10)
+        .frame(maxWidth: .infinity)
+        .frame(height: compact ? 25 : 27)
+        .background {
+            LiquidSurfaceBackground(
+                fraction: fraction,
+                tone: tone,
+                isLow: isLow,
+                isCached: isDimmed,
+                axis: .horizontal,
+                cornerRadius: 8.5
+            )
+        }
+        .help(tooltip)
+    }
+
+    private func buildTooltip() -> String {
+        var parts: [String] = [row.label]
+        if let detail = row.detailText, !detail.isEmpty {
+            parts.append("剩余 \(detail)")
+        }
+        if let resetAt = row.resetAt {
+            parts.append(DurationFormatter.resetTimeTooltip(for: resetAt, now: now))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

@@ -221,7 +221,8 @@ enum LiquidLayoutEngine {
             return 172 + extraH
         }
         if snap.rows.count == 2 {
-            return 108 + extraH
+            let hasSlim = snap.rows.contains(where: \.isSlimStrip)
+            return (hasSlim ? 128 : 108) + extraH
         }
         if snap.rows.count == 1 && snap.extraMetrics.isEmpty {
             return 62

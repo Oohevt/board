@@ -59,14 +59,23 @@ struct QuotaRowView: View {
     }
 
     private func resetCaption(for countdown: String) -> String {
-        if compact || countdown == "即将重置" {
-            return countdown
+        var parts: [String] = []
+        if !compact, let detail = row.detailText, !detail.isEmpty {
+            parts.append(detail)
         }
-        return "\(countdown) 后重置"
+        if !countdown.isEmpty {
+            if compact || countdown == "即将重置" {
+                parts.append(countdown)
+            } else {
+                parts.append("\(countdown) 后重置")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         let countdown = row.countdownText(now: now)
+        let caption = resetCaption(for: countdown)
         let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
 
         VStack(alignment: .leading, spacing: compact ? 5 : 5.5) {
@@ -77,8 +86,8 @@ struct QuotaRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if !countdown.isEmpty {
-                    Text(resetCaption(for: countdown))
+                if !caption.isEmpty {
+                    Text(caption)
                         .font(.system(size: compact ? 10.5 : 11, weight: .regular).monospacedDigit())
                         .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
                         .lineLimit(1)

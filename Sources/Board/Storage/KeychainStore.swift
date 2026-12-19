@@ -6,6 +6,7 @@ enum KeychainStore {
 
     enum Account: String {
         case cursorManualCookie = "cursor_manual_cookie"
+        case openaiAdminKey = "openai_admin_key"
     }
 
     static func read(_ account: Account) -> String? {
