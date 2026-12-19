@@ -8,17 +8,21 @@ struct AntigravityProvider: QuotaProvider {
         let now = Date()
 
         // Tier 1: Running Antigravity.app local daemon (millisecond loopback RPC, zero subprocess overhead)
-        if let snapshot = await fetchViaLocalDaemon(now: now) {
+        let desktop = await fetchViaLocalDaemon(now: now)
+        if let snapshot = desktop, snapshot.sourceLabel != "Antigravity 模型" {
             return snapshot
         }
 
         // Tier 2: Official `agy usage --json` CLI (works even when Antigravity.app is closed)
-        if let cliBinary = Self.findAgyBinary(),
+        let binary = Self.findAgyBinary()
+        if let cliBinary = binary,
            let snapshot = await fetchViaAgyCLI(binary: cliBinary, now: now)
         {
             return snapshot
         }
 
+        if let desktop { return desktop }
+        let reason = binary == nil ? "未运行" : "CLI 查询失败"
         // Tier 3: Cached snapshot (dimmed, non-disruptive)
         if let cached, !cached.rows.isEmpty {
             return ProviderCardSnapshot(
@@ -28,7 +32,7 @@ struct AntigravityProvider: QuotaProvider {
                 extraMetrics: cached.extraMetrics,
                 sourceLabel: cached.sourceLabel,
                 fetchedAt: cached.fetchedAt,
-                health: .cached(reason: "未运行")
+                health: .cached(reason: reason)
             )
         }
 
@@ -39,11 +43,11 @@ struct AntigravityProvider: QuotaProvider {
             extraMetrics: [],
             sourceLabel: nil,
             fetchedAt: now,
-            health: .unauthenticated(title: "Antigravity 未运行", detail: "打开桌面端或安装 agy CLI")
+            health: .unauthenticated(title: reason, detail: binary == nil ? "打开桌面端或安装 agy CLI" : "请确认 agy 已登录，稍后重试")
         )
     }
 
-    // MARK: - Tier 1: agy CLI
+    // MARK: - Tier 2: agy CLI
 
     static func findAgyBinary() -> String? {
         let home = NSHomeDirectory()
@@ -67,7 +71,7 @@ struct AntigravityProvider: QuotaProvider {
         return nil
     }
 
-    private func fetchViaAgyCLI(binary: String, now: Date) async -> ProviderCardSnapshot? {
+    func fetchViaAgyCLI(binary: String, now: Date) async -> ProviderCardSnapshot? {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("board-agy-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -90,7 +94,7 @@ struct AntigravityProvider: QuotaProvider {
             arguments: ["usage", "--json"],
             workingDir: tempDir,
             stubDir: tempDir.path,
-            timeout: 12
+            timeout: 20
         ) else {
             return nil
         }
@@ -209,6 +213,7 @@ struct AntigravityProvider: QuotaProvider {
                 try? stdoutPipe.fileHandleForWriting.close()
                 timer.resume()
             } catch {
+                timer.resume()
                 syncQueue.async {
                     complete(nil)
                 }
@@ -216,7 +221,7 @@ struct AntigravityProvider: QuotaProvider {
         }
     }
 
-    // MARK: - Tier 2: Local Antigravity Daemon
+    // MARK: - Tier 1: Local Antigravity Daemon
 
     private func fetchViaLocalDaemon(now: Date) async -> ProviderCardSnapshot? {
         let daemonDir = URL(fileURLWithPath: "\(NSHomeDirectory())/.gemini/antigravity/daemon", isDirectory: true)
@@ -238,13 +243,15 @@ struct AntigravityProvider: QuotaProvider {
 
         let session = LocalLoopbackSession.shared
 
+        let deadline = Date().addingTimeInterval(6)
         for file in hubFiles {
+            guard Date() < deadline else { break }
             guard let data = try? Data(contentsOf: file),
                   let hub = try? JSONDecoder().decode(AntigravityHubFile.self, from: data)
             else {
                 continue
             }
-            if let pid = hub.pid, pid > 0, kill(pid_t(pid), 0) != 0, errno == ESRCH {
+            if let pid = hub.pid, pid > 0, let processID = pid_t(exactly: pid), kill(processID, 0) != 0, errno == ESRCH {
                 continue
             }
 
@@ -253,7 +260,8 @@ struct AntigravityProvider: QuotaProvider {
                 hub.httpsPort.map { ("https", $0) }
             ].compactMap { $0 }
 
-            for (scheme, port) in endpoints {
+            for (scheme, port) in endpoints where (1...65535).contains(port) {
+                guard Date() < deadline else { break }
                 async let statusTask = postDaemonRPC(
                     session: session,
                     scheme: scheme,
@@ -284,7 +292,7 @@ struct AntigravityProvider: QuotaProvider {
                 }
 
                 if let statusData,
-                   let parsed = parseUserStatusJSON(statusData, sourceLabel: "Antigravity 桌面端", now: now)
+                   let parsed = parseUserStatusJSON(statusData, sourceLabel: "Antigravity 模型", now: now)
                 {
                     return parsed
                 }
@@ -343,7 +351,7 @@ struct AntigravityProvider: QuotaProvider {
         return BoardHTTP.formatPlanName(planRaw)
     }
 
-    private func parseQuotaSummaryJSON(
+    func parseQuotaSummaryJSON(
         _ data: Data,
         fallbackPlanTier: String? = nil,
         sourceLabel: String,
@@ -354,8 +362,8 @@ struct AntigravityProvider: QuotaProvider {
         guard let report = try? decoder.decode(AgyCLIReport.self, from: data) else {
             return nil
         }
-        let payload = report.command?.data ?? report.response ?? report.summary ?? AgyQuotaPayload(groups: report.groups)
-        guard let groups = payload.groups, !groups.isEmpty else { return nil }
+        let payload = [report.command?.data?.groups, report.response?.payload?.groups, report.summary?.groups, report.groups]
+        guard let groups = payload.compactMap({ $0 }).first(where: { !$0.isEmpty }) else { return nil }
 
         // 保留全部额度池分组（如 Gemini、Claude / GPT），并固定按 Gemini -> Claude / GPT -> 其他排序
         let orderedGroups = groups.enumerated().sorted { lhs, rhs in
@@ -391,7 +399,8 @@ struct AntigravityProvider: QuotaProvider {
                 } else {
                     sortOrder = 2
                 }
-                let id = "agy-\(bucket.bucketId ?? bucket.id ?? label)"
+                let id = "agy-\(groupName)-\(bucket.bucketId ?? bucket.id ?? label)"
+                guard !rows.contains(where: { $0.id == id }), !groupRowsWithOrder.contains(where: { $0.1.id == id }) else { continue }
                 groupRowsWithOrder.append((sortOrder, QuotaRow(
                     id: id,
                     label: label,
@@ -561,13 +570,27 @@ private struct AgyCLIReport: Decodable {
     let planName: String?
     let accountPlan: String?
     let command: Command?
-    let response: AgyQuotaPayload?
+    // agy 的 response 可能只是说明文字，真正的额度在 command.data。
+    let response: AgyResponse?
     let summary: AgyQuotaPayload?
     let groups: [AgyQuotaGroup]?
 
     struct Command: Decodable {
         let name: String?
         let data: AgyQuotaPayload?
+    }
+}
+
+private struct AgyResponse: Decodable {
+    let payload: AgyQuotaPayload?
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if (try? value.decode(String.self)) != nil {
+            payload = nil
+        } else {
+            payload = try value.decode(AgyQuotaPayload.self)
+        }
     }
 }
 

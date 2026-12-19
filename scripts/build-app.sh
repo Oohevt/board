@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Board"
 BUNDLE_ID="com.board.quota"
-APP_VERSION="${BOARD_VERSION:-0.3.0}"
-BUILD_NUMBER="${BOARD_BUILD_NUMBER:-3}"
+APP_VERSION="${BOARD_VERSION:-0.3.3}"
+BUILD_NUMBER="${BOARD_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
@@ -114,6 +114,15 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+echo "==> Compiling the macOS AppIcon asset catalog..."
+ICON_PLIST="$DIST_DIR/AppIcon-Info.plist"
+xcrun actool "$ROOT_DIR/Assets.xcassets" \
+  --compile "$APP_BUNDLE/Contents/Resources" \
+  --platform macosx --target-device mac --minimum-deployment-target 15.0 \
+  --app-icon AppIcon --output-partial-info-plist "$ICON_PLIST" \
+  --warnings --errors
+/usr/libexec/PlistBuddy -c "Merge '$ICON_PLIST'" "$APP_BUNDLE/Contents/Info.plist"
+
 resolve_sign_identity() {
   if [[ -n "$SIGN_IDENTITY" ]]; then
     echo "$SIGN_IDENTITY"
@@ -164,14 +173,39 @@ fi
 
 if [[ "$DO_INSTALL" -eq 1 ]]; then
   echo "==> Installing to /Applications/$APP_NAME.app..."
-  pkill -x "$APP_NAME" 2>/dev/null || true
-  for _ in 1 2 3 4 5; do
-    pgrep -x "$APP_NAME" >/dev/null 2>&1 || break
-    sleep 0.2
-  done
-  rm -rf "/Applications/$APP_NAME.app"
-  ditto "$APP_BUNDLE" "/Applications/$APP_NAME.app"
-  open "/Applications/$APP_NAME.app"
+  DEST="/Applications/$APP_NAME.app"
+  STAGE="$(mktemp -d "/Applications/.$APP_NAME.XXXXXXXX")"
+  NEW="$STAGE/new.app"
+  OLD="$STAGE/previous.app"
+  trap 'rm -rf "$NEW"; rmdir "$STAGE" 2>/dev/null || true' EXIT
+  ditto "$APP_BUNDLE" "$NEW"
+  codesign --verify --deep --strict "$NEW"
+  if [[ -e "$DEST" ]]; then
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$DEST/Contents/Info.plist")" == "$BUNDLE_ID" ]] || {
+      echo "Another application occupies $DEST" >&2
+      exit 1
+    }
+    pkill -TERM -f "^$DEST/Contents/MacOS/$APP_NAME( |$)" || true
+    for _ in {1..25}; do
+      pgrep -f "^$DEST/Contents/MacOS/$APP_NAME( |$)" >/dev/null || break
+      sleep 0.2
+    done
+    if pgrep -f "^$DEST/Contents/MacOS/$APP_NAME( |$)" >/dev/null; then
+      echo "Board is still running. Installation cancelled." >&2
+      exit 1
+    fi
+    mv "$DEST" "$OLD"
+  fi
+  if ! mv "$NEW" "$DEST" || ! open "$DEST"; then
+    if [[ -d "$OLD" ]]; then
+      [[ ! -e "$DEST" ]] || mv "$DEST" "$NEW"
+      mv "$OLD" "$DEST"
+      open "$DEST"
+    fi
+    echo "Installation failed" >&2
+    exit 1
+  fi
+  rm -rf "$OLD"
   echo "==> Installed and launched /Applications/$APP_NAME.app"
 elif [[ "$DO_RELEASE" -eq 0 ]]; then
   echo "==> Done: $APP_BUNDLE"

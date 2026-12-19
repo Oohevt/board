@@ -30,6 +30,7 @@ struct CursorProvider: QuotaProvider {
             )
         }
 
+        let cached = cached?.accountScope == auth.scope ? cached : nil
         guard let url = URL(string: "https://cursor.com/api/usage-summary") else {
             return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "接口地址无效", now: now)
         }
@@ -53,94 +54,14 @@ struct CursorProvider: QuotaProvider {
                     extraMetrics: [],
                     sourceLabel: auth.sourceLabel,
                     fetchedAt: now,
-                    health: .unauthenticated(title: "登录已过期", detail: "打开 Cursor 或 Grok Bot 刷新登录态")
+                    health: .unauthenticated(title: "登录已过期", detail: auth.signInHint)
                 )
             }
             guard (200..<300).contains(http.statusCode) else {
                 return fallbackWarning(cached: cached, plan: auth.cachedPlan, detail: "HTTP \(http.statusCode)", now: now)
             }
 
-            let summary = try JSONDecoder().decode(CursorUsageSummaryResponse.self, from: data)
-            let resetAt = ISO8601Parser.parse(summary.billingCycleEnd)
-            let plan = BoardHTTP.formatPlanName(summary.membershipType) ?? auth.cachedPlan
-
-            var rows: [QuotaRow] = []
-            if let planUsage = summary.individualUsage?.plan {
-                if let autoUsed = planUsage.autoPercentUsed {
-                    rows.append(QuotaRow(
-                        id: "cursor-auto",
-                        label: "Cursor Models",
-                        remainingPercent: 100.0 - clampPercent(autoUsed),
-                        resetAt: resetAt
-                    ))
-                }
-                if let apiUsed = planUsage.apiPercentUsed {
-                    rows.append(QuotaRow(
-                        id: "cursor-api",
-                        label: "Other Models",
-                        remainingPercent: 100.0 - clampPercent(apiUsed),
-                        resetAt: resetAt
-                    ))
-                }
-                if rows.isEmpty {
-                    if let totalUsed = planUsage.totalPercentUsed {
-                        rows.append(QuotaRow(
-                            id: "cursor-plan",
-                            label: "Plan",
-                            remainingPercent: 100.0 - clampPercent(totalUsed),
-                            resetAt: resetAt
-                        ))
-                    } else if let used = planUsage.used, let limit = planUsage.limit, limit > 0 {
-                        let usedPct = (used / limit) * 100.0
-                        rows.append(QuotaRow(
-                            id: "cursor-plan",
-                            label: "Plan",
-                            remainingPercent: 100.0 - clampPercent(usedPct),
-                            resetAt: resetAt
-                        ))
-                    }
-                }
-            } else if let overall = summary.individualUsage?.overall,
-                      let used = overall.used, let limit = overall.limit, limit > 0
-            {
-                let usedPct = (used / limit) * 100.0
-                rows.append(QuotaRow(
-                    id: "cursor-overall",
-                    label: "Plan",
-                    remainingPercent: 100.0 - clampPercent(usedPct),
-                    resetAt: resetAt
-                ))
-            }
-
-            var extras: [ExtraMetric] = []
-            if let onDemand = summary.individualUsage?.onDemand {
-                let usedCents = onDemand.used ?? 0
-                let limitCents = onDemand.limit
-                if usedCents > 0 || (limitCents ?? 0) > 0 {
-                    let usedStr = BoardHTTP.formatUSD(cents: usedCents)
-                    let valueText: String
-                    if let limitCents, limitCents > 0 {
-                        valueText = "\(usedStr) / \(BoardHTTP.formatUSD(cents: limitCents))"
-                    } else {
-                        valueText = usedStr
-                    }
-                    extras.append(ExtraMetric(id: "cursor-ondemand", label: "On-Demand", valueText: valueText))
-                }
-            }
-
-            if rows.isEmpty && extras.isEmpty {
-                return fallbackWarning(cached: cached, plan: plan, detail: "接口未返回额度字段", now: now)
-            }
-
-            return ProviderCardSnapshot(
-                providerID: .cursor,
-                planTier: plan,
-                rows: rows,
-                extraMetrics: extras,
-                sourceLabel: auth.sourceLabel,
-                fetchedAt: now,
-                health: .live
-            )
+            return try parse(data, auth: auth, cached: cached, now: now)
         } catch {
             return fallbackWarning(
                 cached: cached,
@@ -149,6 +70,91 @@ struct CursorProvider: QuotaProvider {
                 now: now
             )
         }
+    }
+
+    func parse(_ data: Data, auth: CursorResolvedAuth, cached: ProviderCardSnapshot?, now: Date) throws -> ProviderCardSnapshot {
+        let summary = try JSONDecoder().decode(CursorUsageSummaryResponse.self, from: data)
+        let resetAt = ISO8601Parser.parse(summary.billingCycleEnd)
+        let plan = BoardHTTP.formatPlanName(summary.membershipType) ?? auth.cachedPlan
+
+        var rows: [QuotaRow] = []
+        if let planUsage = summary.individualUsage?.plan {
+            if let autoUsed = planUsage.autoPercentUsed {
+                rows.append(QuotaRow(
+                    id: "cursor-auto",
+                    label: "Cursor Models",
+                    remainingPercent: 100.0 - clampPercent(autoUsed),
+                    resetAt: resetAt
+                ))
+            }
+            if let apiUsed = planUsage.apiPercentUsed {
+                rows.append(QuotaRow(
+                    id: "cursor-api",
+                    label: "Other Models",
+                    remainingPercent: 100.0 - clampPercent(apiUsed),
+                    resetAt: resetAt
+                ))
+            }
+            if rows.isEmpty {
+                if let totalUsed = planUsage.totalPercentUsed {
+                    rows.append(QuotaRow(
+                        id: "cursor-plan",
+                        label: "Plan",
+                        remainingPercent: 100.0 - clampPercent(totalUsed),
+                        resetAt: resetAt
+                    ))
+                } else if let used = planUsage.used, let limit = planUsage.limit, limit > 0 {
+                    let usedPct = (used / limit) * 100.0
+                    rows.append(QuotaRow(
+                        id: "cursor-plan",
+                        label: "Plan",
+                        remainingPercent: 100.0 - clampPercent(usedPct),
+                        resetAt: resetAt
+                    ))
+                }
+            }
+        }
+        if rows.isEmpty, let overall = summary.individualUsage?.overall,
+                  let used = overall.used, let limit = overall.limit, limit > 0
+        {
+            let usedPct = (used / limit) * 100.0
+            rows.append(QuotaRow(
+                id: "cursor-overall",
+                label: "Plan",
+                remainingPercent: 100.0 - clampPercent(usedPct),
+                resetAt: resetAt
+            ))
+        }
+
+        var extras: [ExtraMetric] = []
+        if let onDemand = summary.individualUsage?.onDemand {
+            let usedCents = onDemand.used ?? 0
+            let limitCents = onDemand.limit
+            if usedCents > 0 || (limitCents ?? 0) > 0 {
+                let usedStr = BoardHTTP.formatUSD(cents: usedCents)
+                let valueText: String
+                if let limitCents, limitCents > 0 {
+                    valueText = "\(usedStr) / \(BoardHTTP.formatUSD(cents: limitCents))"
+                } else {
+                    valueText = usedStr
+                }
+                extras.append(ExtraMetric(id: "cursor-ondemand", label: "On-Demand", valueText: valueText))
+            }
+        }
+
+        if rows.isEmpty && extras.isEmpty {
+            return fallbackWarning(cached: cached, plan: plan, detail: "接口未返回额度字段", now: now)
+        }
+
+        return ProviderCardSnapshot(
+            providerID: .cursor,
+            planTier: plan,
+            rows: rows,
+            extraMetrics: extras,
+            sourceLabel: auth.sourceLabel,
+            fetchedAt: now,
+            health: .live, accountScope: auth.scope
+        )
     }
 
     private func clampPercent(_ raw: Double) -> Double {
@@ -163,15 +169,7 @@ struct CursorProvider: QuotaProvider {
         now: Date
     ) -> ProviderCardSnapshot {
         if let cached, !cached.rows.isEmpty {
-            return ProviderCardSnapshot(
-                providerID: .cursor,
-                planTier: cached.planTier ?? plan,
-                rows: cached.rows,
-                extraMetrics: cached.extraMetrics,
-                sourceLabel: cached.sourceLabel,
-                fetchedAt: cached.fetchedAt,
-                health: .cached(reason: detail)
-            )
+            return cached.cachedCopy(reason: detail)
         }
         return ProviderCardSnapshot(
             providerID: .cursor,

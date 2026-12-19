@@ -200,7 +200,7 @@ private struct RingFullWidthCard: View {
     @ViewBuilder
     private var contentBody: some View {
         if let snapshot {
-            if !snapshot.rows.isEmpty {
+            if !snapshot.rows.isEmpty || !snapshot.extraMetrics.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if let sections = multiPoolSections(for: snapshot.rows) {
                         multiPoolBody(sections: sections, isDimmed: snapshot.isDimmed)
@@ -208,7 +208,7 @@ private struct RingFullWidthCard: View {
                         dualPillBody(rows: snapshot.rows, isDimmed: snapshot.isDimmed)
                     } else if snapshot.rows.count == 1, let single = snapshot.rows.first {
                         balancedSingleBody(row: single, isDimmed: snapshot.isDimmed)
-                    } else {
+                    } else if !snapshot.rows.isEmpty {
                         fallbackMultiRowGrid(rows: snapshot.rows, isDimmed: snapshot.isDimmed)
                     }
 
@@ -292,9 +292,9 @@ private struct RingFullWidthCard: View {
         healthyColor: Color,
         isDimmed: Bool
     ) -> some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let pct = Int(row.remainingPercent.rounded())
-        let countdown = row.countdownText(now: now)
+        let countdown = row.detailText ?? row.countdownText(now: now)
         let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
 
         return VStack(spacing: 4.5) {
@@ -334,15 +334,15 @@ private struct RingFullWidthCard: View {
     private func dualPillBody(rows: [QuotaRow], isDimmed: Bool) -> some View {
         HStack(spacing: 8) {
             ForEach(rows) { row in
-                let isLow = !isDimmed && row.remainingPercent < threshold
+                let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
                 let pct = Int(row.remainingPercent.rounded())
-                let countdown = row.countdownText(now: now)
+                let countdown = row.detailText ?? row.countdownText(now: now)
                 let resetText: String = if let detail = row.detailText, !detail.isEmpty {
                     detail
                 } else if countdown.isEmpty {
                     ""
                 } else {
-                    countdown == "即将重置" ? countdown : "\(countdown) 后重置"
+                    countdown == "待更新" ? countdown : "\(countdown) 后重置"
                 }
                 let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
                 let displayLabel = (providerID == .antigravity && row.group?.caseInsensitiveCompare("Gemini") == .orderedSame)
@@ -397,9 +397,9 @@ private struct RingFullWidthCard: View {
 
     // 3. 单窗口饱满横卡（左大环含周期 + 右侧「距离重置」与「重置时间」两块小卡）
     private func balancedSingleBody(row: QuotaRow, isDimmed: Bool) -> some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let remaining = Int(row.remainingPercent.rounded())
-        let countdown = row.countdownText(now: now)
+        let countdown = row.detailText ?? row.countdownText(now: now)
         let countdownValue = countdown.isEmpty ? "—" : countdown
         let resetAbsolute = row.resetAt.map { DurationFormatter.shortResetTimestamp(for: $0, now: now) }
             ?? "—"
@@ -429,7 +429,7 @@ private struct RingFullWidthCard: View {
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("距离重置")
+                    Text(row.detailText == nil ? "距离重置" : "剩余预算")
                         .font(.system(size: 10))
                         .foregroundStyle(BoardPalette.tertiaryText(for: colorScheme))
                         .lineLimit(1)
@@ -573,9 +573,9 @@ private struct RingHalfTileCard: View {
             .padding(.bottom, 10)
 
             if let snapshot, let row = snapshot.rows.first {
-                let isLow = !snapshot.isDimmed && row.remainingPercent < threshold
+                let isLow = !snapshot.isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
                 let pct = Int(row.remainingPercent.rounded())
-                let countdown = row.countdownText(now: now)
+                let countdown = row.detailText ?? row.countdownText(now: now)
                 let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
 
                 VStack(spacing: 5.5) {

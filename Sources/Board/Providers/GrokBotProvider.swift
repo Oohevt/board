@@ -40,6 +40,7 @@ struct GrokBotProvider: QuotaProvider {
             )
         }
 
+        let cached = cached?.accountScope == auth.scope ? cached : nil
         guard let url = URL(string: "https://cursor.com/api/dashboard/get-sand-usage-status") else {
             return fallback(cached: cached, plan: auth.cachedPlan, detail: "接口地址无效", now: now)
         }
@@ -69,7 +70,7 @@ struct GrokBotProvider: QuotaProvider {
                     extraMetrics: [],
                     sourceLabel: auth.sourceLabel,
                     fetchedAt: now,
-                    health: .unauthenticated(title: "登录已过期", detail: "请刷新 Cursor 或 Grok Bot 登录态")
+                    health: .unauthenticated(title: "登录已过期", detail: auth.signInHint)
                 )
             }
             guard (200..<300).contains(http.statusCode) else {
@@ -118,7 +119,7 @@ struct GrokBotProvider: QuotaProvider {
                 extraMetrics: [],
                 sourceLabel: "复用 \(auth.sourceLabel)",
                 fetchedAt: now,
-                health: .live
+                health: .live, accountScope: auth.scope
             )
         } catch {
             return fallback(
@@ -172,45 +173,18 @@ struct GrokBotProvider: QuotaProvider {
             }
         }
 
-        guard !usageCandidates.isEmpty else { return nil }
-
-        // 优先匹配当前活跃账号，其次按数据读取时间 / 文件修改时间取最新一份
-        let targetKey = activeAccountEncoded.map { "sand.client.slice.account.\($0).weekly-usage.cache" }
-        let orderedCandidates = usageCandidates.sorted { lhs, rhs in
-            if let targetKey {
-                let lhsMatches = lhs.key == targetKey
-                let rhsMatches = rhs.key == targetKey
-                if lhsMatches != rhsMatches { return lhsMatches }
-            }
-            return lhs.modDate > rhs.modDate
-        }
-
-        var bestParsed: (blob: GrokBotWeeklyUsageBlob, readAt: Date, fileModDate: Date)?
-        for candidate in orderedCandidates {
-            guard let data = try? Data(contentsOf: candidate.url),
-                  let blob = try? JSONDecoder().decode(GrokBotWeeklyUsageBlob.self, from: data),
-                  blob.value?.kind == "present",
-                  blob.value?.reading?.usage?.percentUsed != nil
-            else {
-                continue
-            }
-            let readAt = blob.value?.reading?.readAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) }
-                ?? candidate.modDate
-            if let targetKey, candidate.key == targetKey {
-                bestParsed = (blob, readAt, candidate.modDate)
-                break
-            }
-            if let existing = bestParsed {
-                if readAt > existing.readAt {
-                    bestParsed = (blob, readAt, candidate.modDate)
-                }
-            } else {
-                bestParsed = (blob, readAt, candidate.modDate)
-            }
-        }
-
-        guard let parsed = bestParsed,
-              let usage = parsed.blob.value?.reading?.usage,
+        guard let activeAccountEncoded else { return nil }
+        let targetKey = "sand.client.slice.account.\(activeAccountEncoded).weekly-usage.cache"
+        guard let candidate = usageCandidates.first(where: { $0.key == targetKey }),
+              let data = try? Data(contentsOf: candidate.url),
+              let blob = try? JSONDecoder().decode(GrokBotWeeklyUsageBlob.self, from: data),
+              blob.value?.kind == "present" else { return nil }
+        let scope = accountScope("local:" + activeAccountEncoded)
+        let cached = cached?.accountScope == scope ? cached : nil
+        let readAt = blob.value?.reading?.readAtMs.map { Date(timeIntervalSince1970: $0 / 1000) } ?? candidate.modDate
+        guard readAt <= now, now.timeIntervalSince(readAt) < 86400 else { return nil }
+        if let cached, cached.fetchedAt > readAt { return cached.cachedCopy(reason: "Grok Bot 缓存") }
+        guard let usage = blob.value?.reading?.usage,
               let usedPercent = usage.percentUsed
         else {
             return nil
@@ -233,18 +207,11 @@ struct GrokBotProvider: QuotaProvider {
         if isTrial {
             tier = "Trial"
         } else {
-            tier = CursorAuthReader.readCachedPlanName()
-                ?? (cached?.planTier == "Weekly" ? nil : cached?.planTier)
-                ?? BoardHTTP.formatPlanName(usage.grokPlanLabel)
+            tier = BoardHTTP.formatPlanName(usage.grokPlanLabel) ?? cached?.planTier
         }
 
-        let expiresAt = parsed.blob.value?.expiresAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) }
-        let isFresh: Bool
-        if let expiresAt {
-            isFresh = expiresAt > now
-        } else {
-            isFresh = now.timeIntervalSince(parsed.readAt) < 24 * 3600
-        }
+        let expiresAt = blob.value?.expiresAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) }
+        let isFresh = row.isCurrent(at: now) && (expiresAt.map { $0 > now } ?? false)
 
         return ProviderCardSnapshot(
             providerID: .grokBot,
@@ -252,8 +219,8 @@ struct GrokBotProvider: QuotaProvider {
             rows: [row],
             extraMetrics: [],
             sourceLabel: "Grok Bot 本地",
-            fetchedAt: parsed.readAt,
-            health: isFresh ? .live : .cached(reason: "Grok Bot 缓存")
+            fetchedAt: readAt,
+            health: isFresh ? .live : .cached(reason: "Grok Bot 缓存"), accountScope: scope
         )
     }
 
@@ -288,21 +255,8 @@ struct GrokBotProvider: QuotaProvider {
     }
 
     private func fallback(cached: ProviderCardSnapshot?, plan: String?, detail: String, now: Date) -> ProviderCardSnapshot {
-        if let local = Self.readLocalPersistenceSnapshot(cached: cached, now: now) {
-            return local
-        }
-        if let cached, !cached.rows.isEmpty {
-            let resolvedPlan = (cached.planTier == "Weekly" ? nil : cached.planTier) ?? plan
-            return ProviderCardSnapshot(
-                providerID: .grokBot,
-                planTier: resolvedPlan,
-                rows: cached.rows,
-                extraMetrics: cached.extraMetrics,
-                sourceLabel: cached.sourceLabel,
-                fetchedAt: cached.fetchedAt,
-                health: .cached(reason: detail)
-            )
-        }
+        if let cached, !cached.rows.isEmpty { return cached.cachedCopy(reason: detail) }
+        if let local = Self.readLocalPersistenceSnapshot(cached: nil, now: now) { return local }
         return ProviderCardSnapshot(
             providerID: .grokBot,
             planTier: plan,

@@ -45,7 +45,7 @@ struct QuotaRowView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var isLow: Bool {
-        !isDimmed && row.remainingPercent < threshold
+        !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
     }
 
     private var trackColor: Color {
@@ -64,7 +64,7 @@ struct QuotaRowView: View {
             parts.append(detail)
         }
         if !countdown.isEmpty {
-            if compact || countdown == "即将重置" {
+            if compact || countdown == "待更新" {
                 parts.append(countdown)
             } else {
                 parts.append("\(countdown) 后重置")

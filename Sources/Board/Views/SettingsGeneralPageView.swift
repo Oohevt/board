@@ -392,8 +392,9 @@ struct SettingsGeneralPageView: View {
                 rowLabel: first?.label
             )
         }
-        if state.snapshots[providerID]?.rows.isEmpty ?? true {
-            state.triggerRefresh()
+        let snapshot = state.snapshots[providerID]
+        if !state.settings.isVisible(providerID) || snapshot?.health != .live || (snapshot?.rows.isEmpty ?? true) {
+            state.configurationChanged([providerID])
         }
     }
 
@@ -423,11 +424,16 @@ struct SettingsGeneralPageView: View {
         let shortLabels = compactDisplayLabels(for: specs.map(\.label))
 
         var options: [MenuBarWindowOption] = []
-        if specs.count > 1 {
+        let tracksLowest = state.settings.menuBarDisplayMode == .specific(providerID: providerID, rowID: nil, rowLabel: nil)
+        if specs.count > 1 || tracksLowest {
             options.append(MenuBarWindowOption(rowID: nil, rowLabel: nil, displayLabel: "最低"))
         }
         for (spec, shortLabel) in zip(specs, shortLabels) {
             options.append(MenuBarWindowOption(rowID: spec.id, rowLabel: spec.label, displayLabel: shortLabel))
+        }
+        if case .specific(providerID, let id, let label?) = state.settings.menuBarDisplayMode,
+           !specs.contains(where: { $0.label == label }) {
+            options.append(MenuBarWindowOption(rowID: id, rowLabel: label, displayLabel: "\(label)（暂不可用）"))
         }
         return options
     }
@@ -456,18 +462,8 @@ struct SettingsGeneralPageView: View {
         {
             return lowestOption
         }
-        if let rowID, let exactID = options.first(where: { $0.rowID == rowID }) {
-            return exactID
-        }
-        if let rowLabel {
-            let target = rowLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let exactLabel = options.first(where: { $0.rowLabel?.lowercased() == target }) {
-                return exactLabel
-            }
-            if let partial = options.first(where: { $0.rowLabel?.lowercased().contains(target) == true }) {
-                return partial
-            }
-        }
+        if let exact = options.first(where: { $0.rowID == rowID && $0.rowLabel == rowLabel }) { return exact }
+        if let rowLabel, let match = options.first(where: { $0.rowLabel == rowLabel }) { return match }
         return options.first ?? MenuBarWindowOption(rowID: nil, rowLabel: nil, displayLabel: "最低")
     }
 }

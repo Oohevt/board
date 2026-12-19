@@ -11,13 +11,15 @@ enum NotificationPermissionResult: Sendable {
 final class LowQuotaNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = LowQuotaNotifier()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let sentKeysStorageKey = "board.lowQuotaNotifiedCycles"
     private let maxStoredKeys = 120
     private var sentKeys: Set<String>
+    private var pending = Set<String>()
     private var delegateInstalled = false
 
-    private override init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let saved = defaults.stringArray(forKey: sentKeysStorageKey) ?? []
         self.sentKeys = Set(saved)
         super.init()
@@ -78,14 +80,19 @@ final class LowQuotaNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard enabled, Self.isBundledApp else { return }
 
         installDelegateIfNeeded()
+        var proposed = sentKeys
         let deliveries = Self.computeDeliveries(
             snapshots: snapshots,
             visibleProviders: visibleProviders,
             threshold: threshold,
-            sentKeys: &sentKeys,
+            sentKeys: &proposed,
             now: now
         )
-        persistSentKeys()
+        let retained = sentKeys.intersection(proposed)
+        if retained != sentKeys {
+            sentKeys = retained
+            persistSentKeys()
+        }
 
         guard !deliveries.isEmpty else { return }
 
@@ -101,7 +108,22 @@ final class LowQuotaNotifier: NSObject, UNUserNotificationCenterDelegate {
                 content: content,
                 trigger: nil
             )
-            center.add(request)
+            Task {
+                await submit(delivery.cycleKey) { try await center.add(request) }
+            }
+        }
+    }
+
+    func submit(_ key: String, send: @MainActor () async throws -> Void) async {
+        guard !sentKeys.contains(key), pending.insert(key).inserted else { return }
+        defer { pending.remove(key) }
+        do {
+            try await send()
+            sentKeys.insert(key)
+            persistSentKeys()
+        } catch {
+            // 未成功提交给系统，下一次刷新时仍可重试。
+            return
         }
     }
 
@@ -125,9 +147,10 @@ final class LowQuotaNotifier: NSObject, UNUserNotificationCenterDelegate {
                 continue
             }
 
-            for row in snapshot.rows {
-                let keyPrefix = "\(providerID.rawValue)|\(row.id)|"
-                let cycleKey = makeCycleKey(providerID: providerID, row: row)
+            for row in snapshot.rows where row.isCurrent(at: now) {
+                let scope = (row.isSlimStrip ? snapshot.apiSpend?.scope : snapshot.accountScope) ?? "-"
+                let keyPrefix = "\(scope)|\(providerID.rawValue)|\(row.id)|"
+                let cycleKey = scope + "|" + makeCycleKey(providerID: providerID, row: row)
 
                 if row.remainingPercent < threshold {
                     guard !sentKeys.contains(cycleKey) else { continue }
@@ -138,7 +161,7 @@ final class LowQuotaNotifier: NSObject, UNUserNotificationCenterDelegate {
                     let percent = Int(row.remainingPercent.rounded())
                     let countdown = row.countdownText(now: now)
                     let body: String
-                    if countdown.isEmpty || countdown == "即将重置" {
+                    if countdown.isEmpty {
                         body = "\(row.label) 仅剩 \(percent)%"
                     } else {
                         body = "\(row.label) 仅剩 \(percent)%，约 \(countdown) 后重置"

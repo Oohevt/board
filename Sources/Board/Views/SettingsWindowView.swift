@@ -231,7 +231,7 @@ struct SettingsWindowView: View {
                             get: { state.settings.isVisible(providerID) },
                             set: { visible in
                                 state.settings.setVisible(providerID, visible: visible)
-                                if visible { state.triggerRefresh() }
+                                state.configurationChanged([providerID])
                             }
                         ))
                         .labelsHidden()
@@ -308,10 +308,10 @@ struct SettingsWindowView: View {
                         if KeychainStore.save(manualCookieDraft, for: .cursorManualCookie) {
                             hasStoredCookie = !manualCookieDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             manualCookieDraft = ""
-                            cookieFeedback = hasStoredCookie ? "已保存并刷新" : "已清除"
+                            cookieFeedback = hasStoredCookie ? "已保存" : "已清除"
                             Task {
                                 await CursorAuthReader.invalidateCache()
-                                await state.refreshAll()
+                                state.configurationChanged([.cursor, .grokBot], discard: true)
                             }
                         } else {
                             cookieFeedback = "钥匙串写入失败"
@@ -323,12 +323,15 @@ struct SettingsWindowView: View {
 
                     if hasStoredCookie {
                         Button("恢复自动读取") {
-                            KeychainStore.delete(.cursorManualCookie)
+                            guard KeychainStore.delete(.cursorManualCookie) else {
+                                cookieFeedback = "移除失败，请重试"
+                                return
+                            }
                             hasStoredCookie = false
                             cookieFeedback = "已恢复自动读取"
                             Task {
                                 await CursorAuthReader.invalidateCache()
-                                await state.refreshAll()
+                                state.configurationChanged([.cursor, .grokBot], discard: true)
                             }
                         }
                         .buttonStyle(.bordered)
@@ -358,7 +361,7 @@ struct SettingsWindowView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
                 if hasStoredOpenAIKey {
-                    Text("已启用只读密钥")
+                    Text("已保存密钥")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(accentColor)
                         .padding(.horizontal, 7)
@@ -378,6 +381,7 @@ struct SettingsWindowView: View {
 
             HStack(spacing: 8) {
                 Text("每月总额")
+                    .help("按设定预算减去本期消费估算，沿用原预算周期，新用户按 UTC 自然月计算")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
 
@@ -398,11 +402,16 @@ struct SettingsWindowView: View {
 
                 if hasStoredOpenAIKey {
                     Button("清除") {
-                        KeychainStore.delete(.openaiAdminKey)
+                        guard KeychainStore.delete(.openaiAdminKey) else {
+                            openAIFeedbackIsError = true
+                            openAIFeedback = "密钥移除失败，请重试"
+                            return
+                        }
+                        state.settings.clearOpenAICalibration()
                         hasStoredOpenAIKey = false
                         openAIFeedbackIsError = false
                         openAIFeedback = "已移除"
-                        state.triggerRefresh()
+                        state.configurationChanged([.codex], discard: true)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -454,8 +463,8 @@ struct SettingsWindowView: View {
                         Button("重置") {
                             state.settings.clearOpenAICalibration()
                             openAIFeedbackIsError = false
-                            openAIFeedback = "已清除校准并刷新"
-                            state.triggerRefresh()
+                            openAIFeedback = "已清除校准"
+                            state.configurationChanged([.codex], discard: true)
                         }
                         .buttonStyle(.borderless)
                         .font(.system(size: 11))
@@ -476,7 +485,7 @@ struct SettingsWindowView: View {
 
     private var isBudgetDraftChanged: Bool {
         guard let parsed = Double(openAIBudgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
-              parsed >= 1
+              parsed.isFinite, parsed >= 1, (parsed * 100).isFinite
         else { return false }
         return abs(parsed - state.settings.openAIMonthlyBudgetUSD) > 0.001
     }
@@ -484,9 +493,9 @@ struct SettingsWindowView: View {
     @discardableResult
     private func applyOpenAIBudget(refresh: Bool) -> Bool {
         let trimmed = openAIBudgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = Double(trimmed), parsed >= 1 else {
+        guard let parsed = Double(trimmed), parsed.isFinite, parsed >= 1, (parsed * 100).isFinite else {
             openAIFeedbackIsError = true
-            openAIFeedback = "请输入大于 0 的美元总额"
+            openAIFeedback = "请输入至少 1 美元的有效总额"
             return false
         }
         state.settings.openAIMonthlyBudgetUSD = parsed
@@ -495,8 +504,8 @@ struct SettingsWindowView: View {
             : String(format: "%.2f", parsed)
         if refresh {
             openAIFeedbackIsError = false
-            openAIFeedback = "总额已更新并刷新"
-            state.triggerRefresh()
+            openAIFeedback = "总额已更新"
+            state.configurationChanged([.codex], discard: true)
         }
         return true
     }
@@ -507,30 +516,35 @@ struct SettingsWindowView: View {
             _ = applyOpenAIBudget(refresh: true)
             return
         }
-        if trimmedKey.hasPrefix("sk-proj-") {
+        if !trimmedKey.hasPrefix("sk-admin-") || trimmedKey.count <= 9 || trimmedKey.contains(where: \.isWhitespace) {
             openAIFeedbackIsError = true
-            openAIFeedback = "普通 sk-proj- 无法查账单，请使用 sk-admin- 只读密钥"
+            openAIFeedback = "请使用 sk-admin- 开头的只读密钥"
             return
         }
+        let previousBudget = state.settings.openAIMonthlyBudgetUSD
         guard applyOpenAIBudget(refresh: false) else { return }
 
         if KeychainStore.save(trimmedKey, for: .openaiAdminKey) {
+            if state.settings.lastSpend?.scope != accountScope(trimmedKey) {
+                state.settings.clearOpenAICalibration()
+            }
             hasStoredOpenAIKey = true
             openAIKeyDraft = ""
             openAIFeedbackIsError = false
-            openAIFeedback = "已保存并刷新"
-            state.triggerRefresh()
+            openAIFeedback = "已保存"
+            state.configurationChanged([.codex], discard: true)
         } else {
             openAIFeedbackIsError = true
+            state.settings.openAIMonthlyBudgetUSD = previousBudget
             openAIFeedback = "钥匙串写入失败"
         }
     }
 
     private func applyOpenAICalibration() {
         let trimmed = openAICalibrateDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let actualRemaining = Double(trimmed), actualRemaining >= 0 else {
+        guard let actualRemaining = Double(trimmed), actualRemaining.isFinite, (0...state.settings.openAIMonthlyBudgetUSD).contains(actualRemaining) else {
             openAIFeedbackIsError = true
-            openAIFeedback = "请输入首页显示的剩余美元数"
+            openAIFeedback = "剩余金额必须在 0 和已保存的每月总额之间"
             return
         }
         guard let offset = state.settings.calibrateOpenAIRemainingUSD(actualRemaining) else {
@@ -541,7 +555,7 @@ struct SettingsWindowView: View {
         openAICalibrateDraft = ""
         openAIFeedbackIsError = false
         openAIFeedback = String(format: "已对齐至 $%.2f（本周期抵扣 $%.2f，下周期自动清零）", actualRemaining, offset)
-        state.triggerRefresh()
+        state.configurationChanged([.codex], discard: true)
     }
 
     private func credentialStatusRow(id: ProviderID, path: String) -> some View {
@@ -562,7 +576,7 @@ struct SettingsWindowView: View {
     // MARK: - Bottom Bar
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3"
     }
 
     private var bottomBar: some View {

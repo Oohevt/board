@@ -30,6 +30,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var localKeyMonitor: Any?
     private var lastContentHeight: CGFloat = 340
     private var lastClosedAt: Date = .distantPast
+    private var openingScreen: NSScreen?
     private var lastOpenedFromHotKey: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -118,7 +119,13 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         } else {
             item.length = NSStatusItem.squareLength
             button.imagePosition = .imageOnly
-            button.title = ""
+            if case .specific = state.settings.menuBarDisplayMode {
+                item.length = NSStatusItem.variableLength
+                button.imagePosition = .imageLeading
+                button.title = " —"
+            } else {
+                button.title = ""
+            }
         }
 
         if isRefreshing {
@@ -139,7 +146,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         refreshAnimationStartedAt = startDate
         statusItem?.button?.image = MenuBarIconRenderer.renderRefreshingGauge(phase: 0)
 
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let startedAt = self.refreshAnimationStartedAt else { return }
                 let elapsed = Date().timeIntervalSince(startedAt)
@@ -184,9 +191,12 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
                 self?.observeHotKeySettings()
             }
         }
-        _ = hotKeyManager.setPaused(isRecording)
-        let error = hotKeyManager.update(shortcut: shortcut)
-        if state.settings.hotKeyError != error {
+        let error = hotKeyManager.update(shortcut: shortcut, recording: isRecording)
+        if error != nil, let previous = hotKeyManager.registeredShortcut, previous != shortcut {
+            // 在下一次监听之前恢复设置，保留本次失败的提示。
+            state.settings.toggleHotKey = previous
+        }
+        if error != nil || isRecording || shortcut == nil {
             state.settings.hotKeyError = error
         }
         updateStatusToolTip()
@@ -201,8 +211,11 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             let prefix = readout.isLowestMode ? "最低 " : ""
             parts.append("\(prefix)\(readout.providerID.displayName) \(readout.rowLabel) \(readout.percent)%")
         }
+        if state.menuBarQuotaReadout == nil, case .specific(let id, _, let label) = state.settings.menuBarDisplayMode {
+            parts.append("\(id.displayName) \(label ?? "最低") 暂不可用")
+        }
         var text = parts.joined(separator: " · ")
-        if let shortcut = state.settings.toggleHotKey {
+        if let shortcut = hotKeyManager.registeredShortcut {
             text += " (\(shortcut.displayString))"
         }
         statusItem?.button?.toolTip = text
@@ -410,6 +423,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     private func showPopover(fromHotKey: Bool = false) {
         guard let panel = popoverPanel else { return }
+        openingScreen = nil
         lastOpenedFromHotKey = fromHotKey
 
         if let frontmost = NSWorkspace.shared.frontmostApplication,
@@ -442,6 +456,10 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             syncClockActivity()
             return
         }
+        if state.isDraggingDashboardCard {
+            state.cancelDashboardDragToken += 1
+            state.isDraggingDashboardCard = false
+        }
         lastClosedAt = Date()
         popoverPanel?.orderOut(nil)
         removeEventMonitors()
@@ -470,7 +488,8 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
         let width = MenuBarPopoverView.popoverWidth
         let mouseLocation = NSEvent.mouseLocation
-        let activeScreen = NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) }
+        let activeScreen = openingScreen.flatMap { NSScreen.screens.contains($0) ? $0 : nil }
+            ?? NSScreen.screens.first { NSMouseInRect(mouseLocation, $0.frame, false) }
             ?? NSScreen.main
 
         var anchorButtonRect: NSRect?
@@ -499,6 +518,8 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             }
         }
 
+        openingScreen = targetScreen
+        state.screenHeight = targetScreen?.visibleFrame.height ?? 900
         let visibleFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let maxHeight = max(220, visibleFrame.height - 24)
         let clampedHeight = min(height, maxHeight)
@@ -534,10 +555,11 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.popoverPanel?.isVisible == true else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
             if event.keyCode == 53 && flags.isEmpty { // Escape
                 if self.state.isDraggingDashboardCard {
+                    self.state.isDraggingDashboardCard = false
                     self.state.cancelDashboardDragToken += 1
                     return nil
                 }

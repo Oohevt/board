@@ -80,11 +80,15 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         return label
     }
 
+    func isCurrent(at now: Date) -> Bool {
+        resetAt.map { $0 > now } ?? true
+    }
+
     func countdownText(now: Date = Date()) -> String {
         if let resetAt {
             let interval = resetAt.timeIntervalSince(now)
             if interval <= 0 {
-                return "即将重置"
+                return "待更新"
             }
             return DurationFormatter.compactCountdown(seconds: interval)
         }
@@ -108,11 +112,22 @@ enum ProviderHealth: Codable, Equatable, Sendable {
 struct ProviderCardSnapshot: Codable, Equatable, Sendable {
     let providerID: ProviderID
     let planTier: String?
-    let rows: [QuotaRow]
+    var rows: [QuotaRow]
     let extraMetrics: [ExtraMetric]
     let sourceLabel: String?
     let fetchedAt: Date
-    let health: ProviderHealth
+    var health: ProviderHealth
+
+    var accountScope: String?
+    var apiSpend: APISpend?
+
+    func cachedCopy(reason: String) -> Self {
+        var copy = self
+        copy.health = .cached(reason: reason)
+        copy.apiSpend = nil
+        copy.rows.removeAll { $0.isSlimStrip }
+        return copy
+    }
 
     var isDimmed: Bool {
         if case .cached = health { return true }
@@ -120,8 +135,8 @@ struct ProviderCardSnapshot: Codable, Equatable, Sendable {
     }
 
     func hasLowQuota(threshold: Double) -> Bool {
-        guard !isDimmed else { return false }
-        return rows.contains { $0.remainingPercent < threshold }
+        guard case .live = health else { return false }
+        return rows.contains { $0.isCurrent(at: Date()) && $0.remainingPercent < threshold }
     }
 }
 

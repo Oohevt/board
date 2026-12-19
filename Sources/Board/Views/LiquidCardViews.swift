@@ -181,7 +181,7 @@ struct LiquidFullWidthCard: View {
         if let snapshot,
            snapshot.rows.count == 1,
            snapshot.extraMetrics.isEmpty,
-           let single = snapshot.rows.first
+           let single = snapshot.rows.first, !single.isSlimStrip
         {
             LiquidFullWidthSingleBrick(
                 providerID: providerID,
@@ -233,7 +233,7 @@ struct LiquidFullWidthCard: View {
     @ViewBuilder
     private var cardBody: some View {
         if let snapshot {
-            if !snapshot.rows.isEmpty {
+            if !snapshot.rows.isEmpty || !snapshot.extraMetrics.isEmpty {
                 let primaryRows = snapshot.rows.filter { !$0.isSlimStrip }
                 let slimRows = snapshot.rows.filter { $0.isSlimStrip }
                 VStack(alignment: .leading, spacing: 6.5) {
@@ -483,7 +483,7 @@ struct LiquidFluidBrickCard: View {
     var body: some View {
         let row = snapshot?.rows.first
         let isDimmed = snapshot?.isDimmed ?? false
-        let isLow = !isDimmed && (row.map { $0.remainingPercent < threshold } ?? false)
+        let isLow = !isDimmed && (row.map { $0.isCurrent(at: now) && $0.remainingPercent < threshold } ?? false)
         let fraction = (row?.remainingPercent ?? 0) / 100.0
         let pct = Int((row?.remainingPercent ?? 0).rounded())
         let countdown = row?.countdownText(now: now) ?? ""
@@ -609,7 +609,7 @@ private struct LiquidFullWidthSingleBrick: View {
 
     var body: some View {
         let isDimmed = snapshot.isDimmed
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
@@ -725,7 +725,7 @@ private struct LiquidVerticalTank: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
@@ -787,7 +787,7 @@ private struct LiquidHorizontalTank: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
@@ -848,7 +848,7 @@ private struct LiquidSlimStripTank: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
@@ -924,7 +924,7 @@ private struct LiquidDualTileTank: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isLow = !isDimmed && row.remainingPercent < threshold
+        let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
@@ -1072,7 +1072,7 @@ private struct LiquidCardHeader: View {
             case .live:
                 if showLowPill,
                    let lowest = snapshot.rows
-                    .filter({ $0.remainingPercent < threshold })
+                    .filter({ $0.isCurrent(at: now) && $0.remainingPercent < threshold })
                     .min(by: { $0.remainingPercent < $1.remainingPercent })
                 {
                     let label = compactLowLabel(for: lowest)

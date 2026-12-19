@@ -11,6 +11,8 @@ struct MenuBarPopoverView: View {
     @State private var cardHeights: [ProviderID: CGFloat] = [:]
     @State private var hoveredProvider: ProviderID?
     @State private var draggingProvider: ProviderID?
+    @GestureState private var barGestureActive = false
+    @State private var barDragCancelled = false
     @State private var dragSourceIndex: Int?
     @State private var dragTargetIndex: Int?
     @State private var dragTranslationY: CGFloat = 0
@@ -26,7 +28,7 @@ struct MenuBarPopoverView: View {
     private static let cardStackCoordinateSpace = "board.cardStack"
 
     private var maxCardsHeight: CGFloat {
-        let screenHeight = NSScreen.main?.visibleFrame.height ?? 900
+        let screenHeight = state.screenHeight
         return max(200, screenHeight - 96)
     }
 
@@ -158,6 +160,7 @@ struct MenuBarPopoverView: View {
                                     minimumDistance: 4,
                                     coordinateSpace: .named(Self.cardStackCoordinateSpace)
                                 )
+                                .updating($barGestureActive) { _, active, _ in active = true }
                                 .onChanged { value in
                                     handleDragChanged(providerID: providerID, value: value, visible: visible)
                                 }
@@ -177,6 +180,15 @@ struct MenuBarPopoverView: View {
                     } action: { newHeight in
                         if newHeight > 0, abs(cardsContentHeight - newHeight) > 0.5 {
                             cardsContentHeight = newHeight
+                        }
+                    }
+                    .onChange(of: barGestureActive) { _, active in
+                        if !active { barDragCancelled = false }
+                    }
+                    .onChange(of: state.cancelDashboardDragToken) { _, _ in
+                        if draggingProvider != nil {
+                            barDragCancelled = barGestureActive
+                            resetDragState()
                         }
                     }
                     .onChange(of: visible) { _, _ in
@@ -216,6 +228,7 @@ struct MenuBarPopoverView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             hoveredProvider = nil
+            barDragCancelled = false
             if draggingProvider != nil || settlingProvider != nil {
                 resetDragState()
             }
@@ -284,6 +297,8 @@ struct MenuBarPopoverView: View {
         value: DragGesture.Value,
         visible: [ProviderID]
     ) {
+        guard !barDragCancelled else { return }
+        if draggingProvider != nil && !state.isDraggingDashboardCard { return }
         if draggingProvider == nil {
             guard visible.count > 1, let sourceIdx = visible.firstIndex(of: providerID) else {
                 return
@@ -292,6 +307,7 @@ struct MenuBarPopoverView: View {
             settlingProvider = nil
             settlingOffsetY = 0
             isSettlingElevated = false
+            state.isDraggingDashboardCard = true
             draggingProvider = providerID
             dragSourceIndex = sourceIdx
             dragTargetIndex = sourceIdx
@@ -343,7 +359,9 @@ struct MenuBarPopoverView: View {
     }
 
     private func handleDragEnded(providerID: ProviderID, visible: [ProviderID]) {
-        guard draggingProvider == providerID,
+        barDragCancelled = false
+        defer { state.isDraggingDashboardCard = false }
+        guard state.isDraggingDashboardCard, draggingProvider == providerID,
               let sourceIdx = dragSourceIndex,
               let targetIdx = dragTargetIndex
         else {
@@ -389,6 +407,7 @@ struct MenuBarPopoverView: View {
     }
 
     private func resetDragState() {
+        state.isDraggingDashboardCard = false
         settleToken += 1
         var transaction = Transaction()
         transaction.disablesAnimations = true

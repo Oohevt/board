@@ -42,7 +42,7 @@ enum LiquidSnapZoneStyle: Equatable {
 
 struct LiquidSnapTarget {
     let order: [ProviderID]
-    let targetRect: CGRect
+    var targetRect: CGRect
     let zoneStyle: LiquidSnapZoneStyle
 }
 
@@ -377,7 +377,44 @@ enum LiquidLayoutEngine {
             }
         }
 
+        // 同一侧的两种排列可能完全重叠，按插入顺序分区，避免原位置始终胜出。
+        for i in targets.indices {
+            let a = targets[i].targetRect
+            let overlap = targets.indices.filter { j in
+                let b = targets[j].targetRect
+                return a.minX == b.minX && a.minY == b.minY && a.width == b.width
+            }
+            guard overlap.count > 1 else { continue }
+            let step = overlap.map { targets[$0].targetRect.height }.max()! / CGFloat(overlap.count)
+            for (rank, j) in overlap.enumerated() {
+                targets[j].targetRect.origin.y += CGFloat(rank) * step
+                targets[j].targetRect.size.height = step
+            }
+        }
         return targets
+    }
+
+    static func snapIndex(pointer: CGPoint, currentIdx: Int?, snapTargets: [LiquidSnapTarget]) -> Int? {
+        var bestIndex: Int?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+
+        for (index, target) in snapTargets.enumerated() {
+            let rect = target.targetRect
+            let dx = max(rect.minX - pointer.x, 0, pointer.x - rect.maxX)
+            let dy = max(rect.minY - pointer.y, 0, pointer.y - rect.maxY)
+            let edgeDistance = hypot(dx, dy)
+            let centerDistance = hypot(pointer.x - rect.midX, pointer.y - rect.midY)
+            var score = edgeDistance + centerDistance * 0.16
+            if index == currentIdx {
+                score -= 12
+            }
+            if score < bestScore {
+                bestScore = score
+                bestIndex = index
+            }
+        }
+
+        return bestIndex
     }
 
     private static func isSingleBrickCandidate(
@@ -385,7 +422,7 @@ enum LiquidLayoutEngine {
         snapshots: [ProviderID: ProviderCardSnapshot]
     ) -> Bool {
         guard let snap = snapshots[id] else { return false }
-        return snap.rows.count == 1 && snap.extraMetrics.isEmpty
+        return snap.rows.count == 1 && snap.rows.first?.isSlimStrip != true && snap.extraMetrics.isEmpty
     }
 
     private static func isDualHorizontalCandidate(

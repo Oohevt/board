@@ -1,24 +1,38 @@
 import Foundation
+import CryptoKit
+
+func accountScope(_ identifier: String) -> String {
+    SHA256.hash(data: Data(identifier.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+}
+
+struct APISpend: Codable, Equatable, Sendable {
+    let scope: String
+    let start: Date
+    let end: Date
+    let amount: Double
+}
 
 struct CodexProvider: QuotaProvider {
     let id: ProviderID = .codex
+    var session: URLSession = BoardHTTP.session
+    var credentials: @Sendable () -> (Data?, String?) = {
+        let file = URL(fileURLWithPath: "\(NSHomeDirectory())/.codex/auth.json")
+        return (try? Data(contentsOf: file), KeychainStore.read(.openaiAdminKey))
+    }
 
     static let apiCreditRowID = "codex-api-credit"
 
-    private var authURL: URL {
-        URL(fileURLWithPath: "\(NSHomeDirectory())/.codex/auth.json")
-    }
-
     func fetch(cached: ProviderCardSnapshot?) async -> ProviderCardSnapshot {
         let now = Date()
-        guard let authData = try? Data(contentsOf: authURL),
+        let (authData, adminKey) = credentials()
+        guard let authData,
               let auth = try? JSONDecoder().decode(CodexAuthFile.self, from: authData),
               let token = auth.tokens?.accessToken,
               !token.isEmpty
         else {
             return ProviderCardSnapshot(
                 providerID: .codex,
-                planTier: cached?.planTier,
+                planTier: nil,
                 rows: [],
                 extraMetrics: [],
                 sourceLabel: nil,
@@ -28,20 +42,11 @@ struct CodexProvider: QuotaProvider {
         }
 
         let accountID = auth.tokens?.accountId
-        let adminKey = KeychainStore.read(.openaiAdminKey)
-        let budgetUSD = SettingsStore.storedOpenAIMonthlyBudgetUSD
-        let cachedAPIRow = cached?.rows.first { $0.id == Self.apiCreditRowID }
-
+        let scope = accountScope(accountID.flatMap { $0.isEmpty ? nil : $0 } ?? token)
+        let cached = cached?.accountScope == scope ? cached : nil
         async let apiCreditTask: APICreditResult? = {
             guard let adminKey, !adminKey.isEmpty else { return nil }
-            return await Self.fetchOpenAIAPICredit(
-                adminKey: adminKey,
-                budgetUSD: budgetUSD,
-                chatgptToken: token,
-                accountID: accountID,
-                cachedAPIRow: cachedAPIRow,
-                now: now
-            )
+            return await fetchOpenAIAPICredit(adminKey: adminKey, now: now)
         }()
 
         guard let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else {
@@ -58,7 +63,7 @@ struct CodexProvider: QuotaProvider {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
-            let (data, response) = try await BoardHTTP.session.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return fallback(cached: cached, detail: "网络响应异常", now: now)
             }
@@ -81,29 +86,26 @@ struct CodexProvider: QuotaProvider {
             let plan = BoardHTTP.formatPlanName(usage.planType)
 
             var rows: [QuotaRow] = []
-            if let primary = usage.rateLimit?.primaryWindow {
-                rows.append(makeRow(id: "codex-primary", window: primary, prefix: nil, now: now))
+            func append(_ window: CodexRateWindow?, prefix: String? = nil) {
+                guard let window, let row = makeRow(window: window, prefix: prefix, now: now),
+                      !rows.contains(where: { $0.id == row.id }) else { return }
+                rows.append(row)
             }
-            if let secondary = usage.rateLimit?.secondaryWindow {
-                rows.append(makeRow(id: "codex-secondary", window: secondary, prefix: nil, now: now))
+            append(usage.rateLimit?.primaryWindow)
+            append(usage.rateLimit?.secondaryWindow)
+            for item in usage.additionalRateLimits ?? [] {
+                guard let prefix = item.limitName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !prefix.isEmpty else { continue }
+                append(item.rateLimit?.primaryWindow, prefix: prefix)
+                append(item.rateLimit?.secondaryWindow, prefix: prefix)
             }
-            if let additional = usage.additionalRateLimits {
-                for (index, item) in additional.enumerated() {
-                    let prefix = item.limitName?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let primary = item.rateLimit?.primaryWindow {
-                        rows.append(makeRow(id: "codex-extra-\(index)-p", window: primary, prefix: prefix, now: now))
-                    }
-                    if let secondary = item.rateLimit?.secondaryWindow {
-                        rows.append(makeRow(id: "codex-extra-\(index)-s", window: secondary, prefix: prefix, now: now))
-                    }
-                }
-            }
-
+            var spend: APISpend?
             var extras: [ExtraMetric] = []
             var sourceLabel = "~/.codex/auth.json"
             if let apiResult = await apiCreditTask {
                 switch apiResult {
-                case .row(let apiRow):
+                case .row(let apiRow, let reading):
+                    spend = reading
                     rows.append(apiRow)
                     sourceLabel = "auth.json + Admin Key"
                 case .error(let message):
@@ -111,7 +113,7 @@ struct CodexProvider: QuotaProvider {
                 }
             }
 
-            if rows.isEmpty {
+            if rows.isEmpty && extras.isEmpty {
                 return fallback(cached: cached, detail: "接口未返回额度窗口", now: now)
             }
 
@@ -122,7 +124,8 @@ struct CodexProvider: QuotaProvider {
                 extraMetrics: extras,
                 sourceLabel: sourceLabel,
                 fetchedAt: now,
-                health: .live
+                health: rows.isEmpty ? .warning(title: "拉取失败", detail: extras.first?.valueText ?? "未返回额度") : .live,
+                accountScope: scope, apiSpend: spend
             )
         } catch {
             return fallback(cached: cached, detail: BoardHTTP.describeError(error), now: now)
@@ -132,21 +135,14 @@ struct CodexProvider: QuotaProvider {
     // MARK: - OpenAI Platform API Monthly Credit (Read-Only Admin Key)
 
     private enum APICreditResult: Sendable {
-        case row(QuotaRow)
+        case row(QuotaRow, APISpend)
         case error(String)
     }
 
-    private static func fetchOpenAIAPICredit(
-        adminKey: String,
-        budgetUSD: Double,
-        chatgptToken: String,
-        accountID: String?,
-        cachedAPIRow: QuotaRow?,
-        now: Date
-    ) async -> APICreditResult {
-        let renewsAt = await fetchSubscriptionRenewDate(chatgptToken: chatgptToken, accountID: accountID)
-        let cycle = billingCycleRange(renewsAt: renewsAt, now: now)
-
+    private func fetchOpenAIAPICredit(adminKey: String, now: Date) async -> APICreditResult {
+        let keyScope = accountScope(adminKey)
+        let cycle = Self.billingCycleRange(anchor: SettingsStore.billingAnchor, now: now)
+        let budgetUSD = SettingsStore.storedOpenAIMonthlyBudgetUSD
         var totalSpentUSD: Double = 0
         var nextPage: String? = nil
         // OpenAI /v1/organization/costs 仅支持按 UTC 自然日（1d）分桶。
@@ -154,7 +150,8 @@ struct CodexProvider: QuotaProvider {
         // 因此省略 end_time 以包含当日实时累计。
         let startEpoch = Int(cycle.start.timeIntervalSince1970)
 
-        for _ in 0..<6 {
+        var seen = Set<String>()
+        for page in 0..<6 {
             var components = URLComponents(string: "https://api.openai.com/v1/organization/costs")
             var queryItems = [
                 URLQueryItem(name: "start_time", value: "\(startEpoch)"),
@@ -175,99 +172,67 @@ struct CodexProvider: QuotaProvider {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
 
             do {
-                let (data, response) = try await BoardHTTP.session.data(for: req)
+                let (data, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else {
-                    if let cachedAPIRow { return .row(cachedAPIRow) }
                     return .error("响应异常")
                 }
                 if http.statusCode == 401 || http.statusCode == 403 {
-                    return .error("需 sk-admin 只读权限")
+                    return .error("账单访问被拒绝，请检查密钥和权限")
                 }
                 guard (200..<300).contains(http.statusCode) else {
-                    if let cachedAPIRow { return .row(cachedAPIRow) }
                     return .error("HTTP \(http.statusCode)")
                 }
 
                 let decoded = try JSONDecoder().decode(OpenAICostsResponse.self, from: data)
-                for bucket in decoded.data ?? [] {
-                    for result in bucket.results ?? [] {
-                        if let amount = result.amount?.value?.doubleValue, amount.isFinite {
-                            totalSpentUSD += max(0, amount)
+                guard !decoded.data.isEmpty else { return .error("未返回账单数据") }
+                for bucket in decoded.data {
+                    for result in bucket.results {
+                        let value = result.amount.value.doubleValue
+                        guard result.amount.currency.lowercased() == "usd", value.isFinite else {
+                            return .error("账单金额异常")
                         }
+                        totalSpentUSD += value
                     }
                 }
-
-                if decoded.hasMore == true, let cursor = decoded.nextPage, !cursor.isEmpty {
-                    nextPage = cursor
-                } else {
-                    break
-                }
+                guard decoded.hasMore else { break }
+                guard let cursor = decoded.nextPage, !cursor.isEmpty,
+                      seen.insert(cursor).inserted, page < 5 else { return .error("账单数据不完整") }
+                nextPage = cursor
             } catch {
-                if let cachedAPIRow { return .row(cachedAPIRow) }
                 return .error(BoardHTTP.describeError(error))
             }
         }
 
-        SettingsStore.recordOpenAIRawCost(spentUSD: totalSpentUSD, cycleStart: cycle.start)
-        let offsetUSD = SettingsStore.storedOpenAICostOffset(for: cycle.start)
+        guard totalSpentUSD.isFinite else { return .error("账单金额异常") }
+        let reading = APISpend(scope: keyScope, start: cycle.start, end: cycle.resetAt, amount: totalSpentUSD)
+        let offsetUSD = SettingsStore.storedOpenAICostOffset(for: reading)
         let adjustedSpentUSD = max(0, totalSpentUSD - offsetUSD)
         let safeBudget = max(1, budgetUSD)
         let remainingUSD = max(0, safeBudget - adjustedSpentUSD)
-        let remainingPercent = max(0, min(100, (remainingUSD / safeBudget) * 100.0))
-        let detail = "\(formatCompactUSD(remainingUSD)) / \(formatCompactUSD(safeBudget))"
+        let remainingPercent = max(0, min(100, remainingUSD * 100.0 / safeBudget))
+        let detail = "\(Self.formatCompactUSD(remainingUSD)) / \(Self.formatCompactUSD(safeBudget))"
 
         return .row(QuotaRow(
-            id: apiCreditRowID,
+            id: Self.apiCreditRowID,
             label: "API",
             remainingPercent: remainingPercent,
             resetAt: cycle.resetAt,
             detailText: detail,
             isCompactStrip: true
-        ))
+        ), reading)
     }
 
-    private static func fetchSubscriptionRenewDate(chatgptToken: String, accountID: String?) async -> Date? {
-        guard let accountID, !accountID.isEmpty,
-              var components = URLComponents(string: "https://chatgpt.com/backend-api/subscriptions")
-        else {
-            return nil
-        }
-        components.queryItems = [URLQueryItem(name: "account_id", value: accountID)]
-        guard let url = components.url else { return nil }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(chatgptToken)", forHTTPHeaderField: "Authorization")
-        req.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
-        req.setValue("codex-cli", forHTTPHeaderField: "User-Agent")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (data, response) = try? await BoardHTTP.session.data(for: req),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let sub = try? JSONDecoder().decode(ChatGPTSubscriptionResponse.self, from: data)
-        else {
-            return nil
-        }
-        return ISO8601Parser.parse(sub.entitlement?.renewsAt ?? sub.activeUntil)
-    }
-
-    static func billingCycleRange(renewsAt: Date?, now: Date) -> (start: Date, resetAt: Date?) {
+    // 沿用升级前的预算起点，始终从原始锚点推算，避免 31 日经过短月后逐月提前。
+    static func billingCycleRange(anchor: Date?, now: Date) -> (start: Date, resetAt: Date) {
         var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-
-        if let renewsAt, renewsAt > now,
-           let start = utc.date(byAdding: .month, value: -1, to: renewsAt),
-           start <= now
-        {
-            return (start, renewsAt)
-        }
-
-        // 回退到当前自然月（UTC）1 日 00:00 至下月 1 日 00:00
-        let comps = utc.dateComponents([.year, .month], from: now)
-        let monthStart = utc.date(from: comps) ?? now.addingTimeInterval(-30 * 86400)
-        let nextMonth = utc.date(byAdding: .month, value: 1, to: monthStart)
-        return (monthStart, nextMonth)
+        utc.timeZone = .gmt
+        let month = utc.dateInterval(of: .month, for: now)!
+        guard let anchor, anchor <= now else { return (month.start, month.end) }
+        let origin = utc.dateInterval(of: .month, for: anchor)!.start
+        var index = utc.dateComponents([.month], from: origin, to: month.start).month ?? 0
+        if utc.date(byAdding: .month, value: index, to: anchor)! > now { index -= 1 }
+        return (utc.date(byAdding: .month, value: index, to: anchor)!,
+                utc.date(byAdding: .month, value: index + 1, to: anchor)!)
     }
 
     static func formatCompactUSD(_ dollars: Double) -> String {
@@ -283,7 +248,8 @@ struct CodexProvider: QuotaProvider {
 
     // MARK: - Helpers
 
-    private func makeRow(id: String, window: CodexRateWindow, prefix: String?, now: Date) -> QuotaRow {
+    private func makeRow(window: CodexRateWindow, prefix: String?, now: Date) -> QuotaRow? {
+        guard let used = window.usedPercent, used.isFinite else { return nil }
         let baseLabel = DurationFormatter.windowLabel(seconds: window.limitWindowSeconds ?? 0)
         let label: String
         if let prefix, !prefix.isEmpty {
@@ -292,7 +258,7 @@ struct CodexProvider: QuotaProvider {
             label = baseLabel
         }
 
-        let used = window.usedPercent ?? 0
+        let id = "codex-\(prefix ?? "main")-\(window.limitWindowSeconds ?? 0)"
         let remaining = max(0, min(100, 100.0 - used))
 
         let resetAt: Date?
@@ -314,15 +280,7 @@ struct CodexProvider: QuotaProvider {
 
     private func fallback(cached: ProviderCardSnapshot?, detail: String, now: Date) -> ProviderCardSnapshot {
         if let cached, !cached.rows.isEmpty {
-            return ProviderCardSnapshot(
-                providerID: .codex,
-                planTier: cached.planTier,
-                rows: cached.rows,
-                extraMetrics: cached.extraMetrics,
-                sourceLabel: cached.sourceLabel,
-                fetchedAt: cached.fetchedAt,
-                health: .cached(reason: detail)
-            )
+            return cached.cachedCopy(reason: detail)
         }
         return ProviderCardSnapshot(
             providerID: .codex,
@@ -396,27 +354,9 @@ private struct CodexRateWindow: Decodable {
     }
 }
 
-private struct ChatGPTSubscriptionResponse: Decodable {
-    let entitlement: Entitlement?
-    let activeUntil: String?
-
-    enum CodingKeys: String, CodingKey {
-        case entitlement
-        case activeUntil = "active_until"
-    }
-
-    struct Entitlement: Decodable {
-        let renewsAt: String?
-
-        enum CodingKeys: String, CodingKey {
-            case renewsAt = "renews_at"
-        }
-    }
-}
-
 private struct OpenAICostsResponse: Decodable {
-    let data: [Bucket]?
-    let hasMore: Bool?
+    let data: [Bucket]
+    let hasMore: Bool
     let nextPage: String?
 
     enum CodingKeys: String, CodingKey {
@@ -426,16 +366,16 @@ private struct OpenAICostsResponse: Decodable {
     }
 
     struct Bucket: Decodable {
-        let results: [CostResult]?
+        let results: [CostResult]
     }
 
     struct CostResult: Decodable {
-        let amount: Amount?
+        let amount: Amount
     }
 
     struct Amount: Decodable {
-        let value: FlexibleDouble?
-        let currency: String?
+        let value: FlexibleDouble
+        let currency: String
     }
 }
 

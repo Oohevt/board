@@ -157,7 +157,7 @@ struct ProviderCardView: View {
     @ViewBuilder
     private var rowsBody: some View {
         if let snapshot {
-            if !snapshot.rows.isEmpty {
+            if !snapshot.rows.isEmpty || !snapshot.extraMetrics.isEmpty {
                 VStack(alignment: .leading, spacing: 11) {
                     if let sections = groupedSections(for: snapshot.rows) {
                         groupedRowsView(sections: sections, isDimmed: snapshot.isDimmed)

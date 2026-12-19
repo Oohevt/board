@@ -60,7 +60,7 @@ enum RefreshIntervalOption: Int, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class SettingsStore {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     private enum Keys {
         static let providerOrder = "board.providerOrder"
@@ -76,8 +76,6 @@ final class SettingsStore {
         static let openAIMonthlyBudgetUSD = "board.openAIMonthlyBudgetUSD"
         static let openAICostOffsetUSD = "board.openAICostOffsetUSD"
         static let openAICostOffsetCycleStart = "board.openAICostOffsetCycleStart"
-        static let openAILastRawSpentUSD = "board.openAILastRawSpentUSD"
-        static let openAILastCycleStart = "board.openAILastCycleStart"
     }
 
     var providerOrder: [ProviderID] {
@@ -157,7 +155,7 @@ final class SettingsStore {
 
     nonisolated static var storedOpenAIMonthlyBudgetUSD: Double {
         let value = UserDefaults.standard.double(forKey: "board.openAIMonthlyBudgetUSD")
-        return value > 0 ? value : 100
+        return value.isFinite && value >= 1 ? value : 100
     }
 
     var openAICostOffsetUSD: Double {
@@ -172,39 +170,45 @@ final class SettingsStore {
         }
     }
 
+    nonisolated static var billingAnchor: Date? {
+        let start = UserDefaults.standard.double(forKey: "board.openAILastCycleStart")
+        guard start.isFinite, start > 0, start <= Date().timeIntervalSince1970 else { return nil }
+        return Date(timeIntervalSince1970: start)
+    }
+
+    private(set) var lastSpend: APISpend?
     var hasActiveOpenAICalibration: Bool {
-        abs(openAICostOffsetUSD) > 0.001 && openAICostOffsetCycleStart > 0
+        guard let spend = lastSpend, spend.end > Date() else { return false }
+        return abs(Self.storedOpenAICostOffset(for: spend, defaults: defaults)) > 0.001
     }
 
-    nonisolated static func recordOpenAIRawCost(spentUSD: Double, cycleStart: Date) {
-        let ud = UserDefaults.standard
-        ud.set(spentUSD, forKey: "board.openAILastRawSpentUSD")
-        ud.set(cycleStart.timeIntervalSince1970, forKey: "board.openAILastCycleStart")
+    nonisolated static func storedOpenAICostOffset(for spend: APISpend, defaults: UserDefaults = .standard) -> Double {
+        guard defaults.string(forKey: "board.openAICostScope") == spend.scope,
+              defaults.double(forKey: "board.openAICostOffsetCycleStart") == spend.start.timeIntervalSince1970 else { return 0 }
+        let offset = defaults.double(forKey: "board.openAICostOffsetUSD")
+        return offset.isFinite ? offset : 0
     }
 
-    /// 返回当前计费周期内有效的抵扣差额；进入新周期后自动失效。
-    nonisolated static func storedOpenAICostOffset(for cycleStart: Date) -> Double {
-        let ud = UserDefaults.standard
-        let savedStart = ud.double(forKey: "board.openAICostOffsetCycleStart")
-        guard savedStart > 0, abs(savedStart - cycleStart.timeIntervalSince1970) <= 3600 else {
-            return 0
+    func recordSpend(_ spend: APISpend?) {
+        lastSpend = spend
+        if spend != nil, !hasActiveOpenAICalibration && openAICostOffsetUSD != 0 {
+            clearOpenAICalibration()
         }
-        return ud.double(forKey: "board.openAICostOffsetUSD")
     }
 
     func calibrateOpenAIRemainingUSD(_ actualRemainingUSD: Double) -> Double? {
-        let ud = UserDefaults.standard
-        let lastCycleStart = ud.double(forKey: Keys.openAILastCycleStart)
-        guard lastCycleStart > 0 else { return nil }
-        let lastRawSpent = ud.double(forKey: Keys.openAILastRawSpentUSD)
-        let actualSpent = openAIMonthlyBudgetUSD - actualRemainingUSD
-        let offset = ((lastRawSpent - actualSpent) * 100).rounded() / 100
+        guard let spend = lastSpend, spend.end > Date(), actualRemainingUSD.isFinite,
+              (0...openAIMonthlyBudgetUSD).contains(actualRemainingUSD) else { return nil }
+        let offset = ((spend.amount - (openAIMonthlyBudgetUSD - actualRemainingUSD)) * 100).rounded() / 100
+        guard offset.isFinite else { return nil }
+        defaults.set(spend.scope, forKey: "board.openAICostScope")
         openAICostOffsetUSD = offset
-        openAICostOffsetCycleStart = lastCycleStart
+        openAICostOffsetCycleStart = spend.start.timeIntervalSince1970
         return offset
     }
 
     func clearOpenAICalibration() {
+        defaults.removeObject(forKey: "board.openAICostScope")
         openAICostOffsetUSD = 0
         openAICostOffsetCycleStart = 0
     }
@@ -212,10 +216,12 @@ final class SettingsStore {
     var launchAtLogin: Bool = false
     var launchAtLoginError: String?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let savedOrder = (defaults.stringArray(forKey: Keys.providerOrder) ?? [])
             .compactMap(ProviderID.init(rawValue:))
-        var merged = savedOrder
+        var seen = Set<ProviderID>()
+        var merged = savedOrder.filter { seen.insert($0).inserted }
         for id in ProviderID.allCases where !merged.contains(id) {
             merged.append(id)
         }
@@ -270,7 +276,7 @@ final class SettingsStore {
             self.dashboardLayoutStyle = .rings
         }
         let savedBudget = defaults.double(forKey: Keys.openAIMonthlyBudgetUSD)
-        self.openAIMonthlyBudgetUSD = savedBudget > 0 ? savedBudget : 100
+        self.openAIMonthlyBudgetUSD = savedBudget.isFinite && savedBudget >= 1 ? savedBudget : 100
         self.openAICostOffsetUSD = defaults.double(forKey: Keys.openAICostOffsetUSD)
         self.openAICostOffsetCycleStart = defaults.double(forKey: Keys.openAICostOffsetCycleStart)
         self.launchAtLogin = SMAppService.mainApp.status == .enabled

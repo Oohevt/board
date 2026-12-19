@@ -20,9 +20,6 @@ enum MenuBarIconRenderer {
                     let sweepDegrees = max(12.0, value * 360.0)
                     drawArc(startDegrees: 90.0, sweepDegrees: sweepDegrees)
                 }
-            } else {
-                // 尚未拉到数据时先展示一个默认 75% 弧度，避免空白
-                drawArc(startDegrees: 90.0, sweepDegrees: 270.0)
             }
 
             drawCenterDot(alpha: isLow ? 1.0 : 0.85)

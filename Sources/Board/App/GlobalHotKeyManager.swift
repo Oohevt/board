@@ -157,24 +157,25 @@ final class GlobalHotKeyManager {
         installEventHandler()
     }
 
-    func update(shortcut: HotKeyShortcut?) -> String? {
-        currentShortcut = shortcut
-        if isPaused {
+    func update(shortcut: HotKeyShortcut?, recording: Bool) -> String? {
+        if recording {
+            isPaused = true
             unregister()
             return nil
         }
-        return applyRegistration(shortcut)
+        if !isPaused && currentShortcut == shortcut && hotKeyRef != nil { return nil }
+        isPaused = false
+        if let error = applyRegistration(shortcut) {
+            if let previous = currentShortcut, previous != shortcut, applyRegistration(previous) == nil {
+                return error + "，已恢复原快捷键"
+            }
+            return error
+        }
+        currentShortcut = shortcut
+        return nil
     }
 
-    func setPaused(_ paused: Bool) -> String? {
-        guard isPaused != paused else { return nil }
-        isPaused = paused
-        if paused {
-            unregister()
-            return nil
-        }
-        return applyRegistration(currentShortcut)
-    }
+    var registeredShortcut: HotKeyShortcut? { hotKeyRef == nil ? nil : currentShortcut }
 
     func unregister() {
         if let ref = hotKeyRef {

@@ -4,6 +4,10 @@ import SQLite3
 
 struct CursorResolvedAuth: Sendable {
     let cookieHeader: String
+    var scope: String { accountScope(cookieHeader.components(separatedBy: "%3A%3A").first ?? cookieHeader) }
+    var signInHint: String {
+        sourceLabel == "钥匙串 Cookie" ? "请更新备用 Cookie 或在凭证设置中恢复自动读取" : "打开 Cursor 或 Grok Bot 刷新登录态"
+    }
     let sourceLabel: String
     let cachedPlan: String?
     let expiresAt: Date?

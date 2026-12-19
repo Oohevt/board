@@ -253,25 +253,7 @@ struct LiquidDashboardView: View {
         let pointer = value.location
         let currentIdx = activeSnapIndex
 
-        var bestIndex: Int?
-        var bestScore = CGFloat.greatestFiniteMagnitude
-
-        for (index, target) in snapTargets.enumerated() {
-            let rect = target.targetRect
-            let dx = max(rect.minX - pointer.x, 0, pointer.x - rect.maxX)
-            let dy = max(rect.minY - pointer.y, 0, pointer.y - rect.maxY)
-            let edgeDistance = hypot(dx, dy)
-            let centerDistance = hypot(pointer.x - rect.midX, pointer.y - rect.midY)
-            var score = edgeDistance + centerDistance * 0.16
-            if index == currentIdx {
-                score -= 12
-            }
-            if score < bestScore {
-                bestScore = score
-                bestIndex = index
-            }
-        }
-
+        let bestIndex = LiquidLayoutEngine.snapIndex(pointer: pointer, currentIdx: currentIdx, snapTargets: snapTargets)
         if let bestIndex, bestIndex != currentIdx {
             let nowTime = Date()
             guard nowTime.timeIntervalSince(lastSnapChangeTime) > 0.08 else { return }

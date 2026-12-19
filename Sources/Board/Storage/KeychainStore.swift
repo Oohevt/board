@@ -48,6 +48,7 @@ enum KeychainStore {
             return true
         }
 
+        guard updateStatus == errSecItemNotFound else { return false }
         var insertQuery = baseQuery
         insertQuery[kSecValueData as String] = data
         insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock

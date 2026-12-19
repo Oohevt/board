@@ -24,6 +24,7 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("UserNotifications")
             ]
-        )
+        ),
+        .testTarget(name: "BoardTests", dependencies: ["Board"])
     ]
 )

@@ -4,7 +4,13 @@ import Observation
 @MainActor
 @Observable
 final class AppState {
-    let settings = SettingsStore()
+    let settings: SettingsStore
+    var screenHeight: CGFloat = 900
+    private let cache: SnapshotCache
+    private let providerFor: (ProviderID) -> any QuotaProvider
+    private var lastAttempt: [ProviderID: Date] = [:]
+    private var jobs: [ProviderID: Task<Void, Never>] = [:]
+    private var expiryTask: Task<Void, Never>?
 
     var snapshots: [ProviderID: ProviderCardSnapshot] = [:]
     var isRefreshing: Bool = false
@@ -15,16 +21,23 @@ final class AppState {
 
     private var refreshLoopTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
-    private var activeRefreshTask: Task<Void, Never>?
     private var wakeRefreshTask: Task<Void, Never>?
 
-    init() {
+    init(settings: SettingsStore = SettingsStore(), cache: SnapshotCache = .shared,
+         providerFor: @escaping (ProviderID) -> any QuotaProvider = ProviderRegistry.provider,
+         start: Bool = true) {
+        self.settings = settings
+        self.cache = cache
+        self.providerFor = providerFor
+        guard start else { return }
         Task {
-            let cached = await SnapshotCache.shared.loadAll()
-            self.snapshots = cached
-            self.lastUpdatedAt = cached.values.map(\.fetchedAt).max()
-            await self.refreshAll()
-            self.rescheduleBackgroundRefresh()
+            let cached = await cache.loadAll()
+            for (id, snapshot) in cached where snapshots[id] == nil && lastAttempt[id] == nil {
+                snapshots[id] = snapshot
+            }
+            updateTimestamp()
+            await refreshAll()
+            rescheduleBackgroundRefresh()
         }
     }
 
@@ -60,7 +73,7 @@ final class AppState {
             mode: settings.menuBarDisplayMode,
             snapshots: snapshots,
             visibleProviders: settings.visibleProviders,
-            threshold: settings.lowQuotaThreshold
+            threshold: settings.lowQuotaThreshold, now: now
         )
     }
 
@@ -70,25 +83,17 @@ final class AppState {
         if let readout = menuBarQuotaReadout {
             return Double(readout.percent) / 100.0
         }
-        var lowest: Double?
-        for id in settings.visibleProviders {
-            guard let snap = snapshots[id], !snap.isDimmed else { continue }
-            for row in snap.rows {
-                if let current = lowest {
-                    lowest = min(current, row.remainingPercent)
-                } else {
-                    lowest = row.remainingPercent
-                }
-            }
-        }
-        return lowest.map { $0 / 100.0 }
+        guard case .hidden = settings.menuBarDisplayMode else { return nil }
+        return Self.resolveMenuBarReadout(mode: .lowest, snapshots: snapshots,
+            visibleProviders: settings.visibleProviders, threshold: settings.lowQuotaThreshold,
+            now: now).map { Double($0.percent) / 100 }
     }
 
     static func resolveMenuBarReadout(
         mode: MenuBarDisplayMode,
         snapshots: [ProviderID: ProviderCardSnapshot],
         visibleProviders: [ProviderID],
-        threshold: Double
+        threshold: Double, now: Date = Date()
     ) -> MenuBarQuotaReadout? {
         switch mode {
         case .hidden:
@@ -96,8 +101,8 @@ final class AppState {
         case .lowest:
             var best: (provider: ProviderID, row: QuotaRow)?
             for id in visibleProviders {
-                guard let snap = snapshots[id], !snap.isDimmed else { continue }
-                for row in snap.rows {
+                guard let snap = snapshots[id], case .live = snap.health else { continue }
+                for row in snap.rows where row.isCurrent(at: now) {
                     if let current = best {
                         if row.remainingPercent < current.row.remainingPercent {
                             best = (id, row)
@@ -116,8 +121,8 @@ final class AppState {
                 isLowestMode: true
             )
         case .specific(let providerID, let rowID, let rowLabel):
-            guard let snap = snapshots[providerID], !snap.rows.isEmpty else { return nil }
-            let matchedRow = matchRow(in: snap.rows, rowID: rowID, rowLabel: rowLabel)
+            guard let snap = snapshots[providerID], case .live = snap.health else { return nil }
+            let matchedRow = matchRow(in: snap.rows.filter { $0.isCurrent(at: now) }, rowID: rowID, rowLabel: rowLabel)
             guard let matchedRow else { return nil }
             return MenuBarQuotaReadout(
                 providerID: providerID,
@@ -133,81 +138,103 @@ final class AppState {
         if rowID == nil && rowLabel == nil {
             return rows.min(by: { $0.remainingPercent < $1.remainingPercent })
         }
-        if let rowID, let exact = rows.first(where: { $0.id == rowID }) {
-            return exact
-        }
         if let rowLabel {
-            let target = rowLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !target.isEmpty {
-                if let exactLabel = rows.first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }) {
-                    return exactLabel
-                }
-                if let partialLabel = rows.first(where: { $0.label.lowercased().contains(target) }) {
-                    return partialLabel
-                }
-            }
+            // 主窗口可能从 7d 变成 5h。保留用户选择的周期，不用其他窗口顶替。
+            let matches = rows.filter { $0.label == rowLabel }
+            if matches.count == 1 { return matches.first }
+            return matches.first { $0.id == rowID }
         }
-        return rows.min(by: { $0.remainingPercent < $1.remainingPercent })
+        return rows.first { $0.id == rowID }
+    }
+
+    private var targets: Set<ProviderID> {
+        var ids = Set(settings.visibleProviders)
+        if let pinned = settings.menuBarDisplayMode.selectedProvider { ids.insert(pinned) }
+        return ids
+    }
+
+    private func updateTimestamp() {
+        lastUpdatedAt = targets.compactMap { id -> Date? in
+            guard let snapshot = snapshots[id] else { return nil }
+            switch snapshot.health {
+            case .live, .cached: return snapshot.fetchedAt
+            case .warning, .unauthenticated: return nil
+            }
+        }.max()
     }
 
     func refreshAll() async {
-        if let existing = activeRefreshTask {
-            await existing.value
-            return
-        }
+        await refresh(targets)
+    }
 
-        isRefreshing = true
-        var providersToFetch = settings.visibleProviders
-        if let pinnedProvider = settings.menuBarDisplayMode.selectedProvider,
-           !providersToFetch.contains(pinnedProvider)
-        {
-            providersToFetch.append(pinnedProvider)
-        }
-        let existingSnapshots = snapshots
-
-        let task = Task { @MainActor in
-            var liveSnapshots: [ProviderCardSnapshot] = []
-            await withTaskGroup(of: (ProviderID, ProviderCardSnapshot).self) { group in
-                for id in providersToFetch {
-                    let provider = ProviderRegistry.provider(for: id)
-                    let cached = existingSnapshots[id]
-                    group.addTask {
-                        let snapshot = await provider.fetch(cached: cached)
-                        return (id, snapshot)
-                    }
+    private func refresh(_ ids: Set<ProviderID>) async {
+        let tasks = ids.map { id -> Task<Void, Never> in
+            if let job = jobs[id] { return job }
+            let provider = providerFor(id)
+            let cached = snapshots[id]
+            isRefreshing = true
+            let job = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                let result = await provider.fetch(cached: cached)
+                // 配置变更时即使旧请求不响应取消，也不能回写旧额度。
+                guard !Task.isCancelled else { return }
+                now = Date()
+                lastAttempt[id] = now
+                snapshots[id] = result
+                if id == .codex { settings.recordSpend(result.apiSpend) }
+                updateTimestamp()
+                scheduleExpiry()
+                if case .live = result.health {
+                    LowQuotaNotifier.shared.evaluate(snapshots: [id: result],
+                        visibleProviders: settings.visibleProviders, threshold: settings.lowQuotaThreshold,
+                        enabled: settings.lowQuotaNotificationsEnabled, now: now)
+                    await cache.saveBatch([result])
                 }
-                for await (id, snapshot) in group {
-                    self.snapshots[id] = snapshot
-                    if case .live = snapshot.health {
-                        liveSnapshots.append(snapshot)
-                    }
+                guard !Task.isCancelled else { return }
+                jobs[id] = nil
+                if jobs.isEmpty {
+                    isRefreshing = false
+                    await cache.saveDiagnostics(snapshots)
                 }
             }
-            if !liveSnapshots.isEmpty {
-                await SnapshotCache.shared.saveBatch(liveSnapshots)
-            }
-            self.lastUpdatedAt = Date()
+            jobs[id] = job
+            return job
+        }
+        for task in tasks { await task.value }
+    }
+
+    // 关闭看板时也要让已到期的菜单栏数字失效，无需常驻倒计时。
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        let next = snapshots.values.flatMap(\.rows).compactMap(\.resetAt).filter { $0 > now }.min()
+        guard let next else { return }
+        expiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(min(86400, max(0.1, next.timeIntervalSinceNow))))
+            guard !Task.isCancelled, let self else { return }
             self.now = Date()
-            self.isRefreshing = false
-            self.activeRefreshTask = nil
-            LowQuotaNotifier.shared.evaluate(
-                snapshots: self.snapshots,
-                visibleProviders: self.settings.visibleProviders,
-                threshold: self.settings.lowQuotaThreshold,
-                enabled: self.settings.lowQuotaNotificationsEnabled,
-                now: self.now
-            )
-            await SnapshotCache.shared.saveDiagnostics(self.snapshots)
+            self.scheduleExpiry()
         }
+    }
 
-        activeRefreshTask = task
-        await task.value
+    func configurationChanged(_ affected: Set<ProviderID>, discard: Bool = false) {
+        for id in affected {
+            jobs.removeValue(forKey: id)?.cancel()
+            lastAttempt[id] = nil
+            if discard {
+                snapshots[id] = nil
+                if id == .codex { settings.recordSpend(nil) }
+            }
+        }
+        isRefreshing = !jobs.isEmpty
+        updateTimestamp()
+        Task {
+            if discard { await cache.remove(affected) }
+            await refresh(affected.intersection(targets))
+        }
     }
 
     func triggerRefresh() {
-        Task {
-            await refreshAll()
-        }
+        Task { await refreshAll() }
     }
 
     func setLowQuotaNotificationsEnabled(_ enabled: Bool) {
@@ -226,46 +253,16 @@ final class AppState {
     func handlePopoverOpened() {
         let current = Date()
         now = current
-        guard !isRefreshing else { return }
-
-        guard let lastUpdatedAt else {
-            triggerRefresh()
-            return
-        }
-
-        let elapsed = current.timeIntervalSince(lastUpdatedAt)
-        if settings.refreshOnOpen && elapsed >= 20 {
-            triggerRefresh()
-            return
-        }
-
-        let visible = settings.visibleProviders
-
-        let hasDegraded = visible.contains { id in
-            guard let snap = snapshots[id] else { return true }
-            switch snap.health {
-            case .cached, .warning: return true
-            case .live, .unauthenticated: return false
+        guard settings.refreshOnOpen else { return }
+        let due = targets.filter { id in
+            let elapsed = current.timeIntervalSince(lastAttempt[id] ?? .distantPast)
+            if let snapshot = snapshots[id], case .live = snapshot.health,
+               !snapshot.extraMetrics.contains(where: { $0.id == "codex-api-error" }) {
+                return elapsed >= 20
             }
+            return elapsed >= 120
         }
-        let hasExpiredWindow = visible.contains { id in
-            snapshots[id]?.rows.contains { row in
-                if let resetAt = row.resetAt {
-                    return resetAt <= current
-                }
-                return false
-            } == true
-        }
-
-        if (hasDegraded || hasExpiredWindow) && elapsed >= 20 {
-            triggerRefresh()
-            return
-        }
-
-        let interval = TimeInterval(settings.refreshInterval.rawValue)
-        if interval > 0 && elapsed >= interval {
-            triggerRefresh()
-        }
+        if !due.isEmpty { Task { await refresh(due) } }
     }
 
     func handleSystemWake() {
