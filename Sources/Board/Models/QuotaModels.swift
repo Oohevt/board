@@ -94,6 +94,96 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         }
         return resetFallbackText ?? ""
     }
+
+    /// 仅针对 7d 周期窗口按天计算目标进度（每天 1/7 ≈ 14.3%，不干扰 5h、按月/API 等其他窗口）。
+    func weeklyPace(now: Date = Date()) -> QuotaPace? {
+        guard !isSlimStrip,
+              labelWithinGroup.caseInsensitiveCompare("7d") == .orderedSame,
+              let resetAt
+        else {
+            return nil
+        }
+        let remainingSeconds = resetAt.timeIntervalSince(now)
+        let daySeconds: TimeInterval = 24 * 3600
+        let cycleSeconds: TimeInterval = 7 * daySeconds
+        guard remainingSeconds > 0, remainingSeconds <= cycleSeconds else {
+            return nil
+        }
+        // 今天之后还剩几个整天（6...0），对应当前处于第 1...7 天
+        let fullDaysAfterToday = min(6, max(0, Int(floor(remainingSeconds / daySeconds))))
+        let dayIndex = 7 - fullDaysAfterToday
+        let expectedRemaining = (Double(fullDaysAfterToday) / 7.0) * 100.0
+        let delta = remainingPercent - expectedRemaining
+        let remainingDays = max(Double(fullDaysAfterToday) + 1.0, 1.0)
+        let suggestedDaily = remainingPercent / remainingDays
+        return QuotaPace(
+            dayIndex: dayIndex,
+            expectedRemainingPercent: expectedRemaining,
+            deltaPercent: delta,
+            suggestedDailyPercent: suggestedDaily
+        )
+    }
+
+    func resetTooltip(now: Date = Date()) -> String {
+        var parts: [String] = []
+        if let resetAt {
+            parts.append(DurationFormatter.resetTimeTooltip(for: resetAt, now: now))
+        }
+        if let pace = weeklyPace(now: now) {
+            parts.append(pace.tooltipSummary)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 仅在额度归零（0%）且存在未来重置时间时返回简短的「何时重置」文案，例如「周三 22:30 重置」。
+    func exhaustedResetText(now: Date = Date()) -> String? {
+        guard Int(remainingPercent.rounded()) <= 0,
+              let resetAt,
+              resetAt > now
+        else {
+            return nil
+        }
+        return "\(DurationFormatter.compactResetClock(for: resetAt, now: now)) 重置"
+    }
+}
+
+struct QuotaPace: Equatable, Sendable {
+    /// 当前处于 7 天周期的第几天（1...7）
+    let dayIndex: Int
+    /// 按每天 1/7 推进，今天结束后理论上应剩余的百分比（0...85.7）
+    let expectedRemainingPercent: Double
+    /// 实际剩余 - 今日应剩：正数表示今天还能用，负数表示已超前消耗
+    let deltaPercent: Double
+    /// 包含今天在内的剩余天数，日均建议消耗百分比
+    let suggestedDailyPercent: Double
+
+    var showsGapBand: Bool {
+        abs(deltaPercent) >= 3.0
+    }
+
+    var isBurningFast: Bool {
+        deltaPercent < -3.0
+    }
+
+    var expectedFraction: Double {
+        max(0, min(1, expectedRemainingPercent / 100.0))
+    }
+
+    var tooltipSummary: String {
+        let expected = Int(expectedRemainingPercent.rounded())
+        let delta = Int(deltaPercent.rounded())
+        if dayIndex >= 7 {
+            return "第 7 天 · 最后一天，剩余 \(Int((expectedRemainingPercent + deltaPercent).rounded()))% 可用完"
+        }
+        if delta < -3 {
+            let daily = max(1, Int(suggestedDailyPercent.rounded()))
+            return "第 \(dayIndex) 天 · 今日应剩 \(expected)%（已超前 \(abs(delta))%，之后日均 ≤ \(daily)%）"
+        }
+        if delta > 3 {
+            return "第 \(dayIndex) 天 · 今日应剩 \(expected)%（今天还能用约 \(delta)%）"
+        }
+        return "第 \(dayIndex) 天 · 今日应剩 \(expected)%（今天额度差不多用完了）"
+    }
 }
 
 struct ExtraMetric: Identifiable, Codable, Equatable, Sendable {
@@ -210,6 +300,33 @@ enum DurationFormatter {
         let month = calendar.component(.month, from: date)
         let day = calendar.component(.day, from: date)
         return "\(month)月\(day)日 \(timeText)"
+    }
+
+    /// 归零卡片内使用的简短重置时刻：今天/明天/周X/M/D + HH:mm
+    static func compactResetClock(for date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let hour = calendar.component(.hour, from: date)
+        let minute = calendar.component(.minute, from: date)
+        let timeText = String(format: "%02d:%02d", hour, minute)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return "今天 \(timeText)"
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(date, inSameDayAs: tomorrow)
+        {
+            return "明天 \(timeText)"
+        }
+        let deltaDays = date.timeIntervalSince(now) / 86400.0
+        if deltaDays < 6.5 {
+            let weekdayIndex = calendar.component(.weekday, from: date) // 1 = Sun ... 7 = Sat
+            let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            if weekdayIndex >= 1 && weekdayIndex < weekdays.count {
+                return "\(weekdays[weekdayIndex]) \(timeText)"
+            }
+        }
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        return "\(month)/\(day) \(timeText)"
     }
 }
 

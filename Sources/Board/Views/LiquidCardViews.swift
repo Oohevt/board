@@ -106,7 +106,7 @@ enum LiquidPalette {
     static func wellFill(for scheme: ColorScheme, isLow: Bool, isCached: Bool = false) -> Color {
         if isLow {
             return scheme == .dark
-                ? Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.095)
+                ? Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.13)
                 : Color(red: 0.965, green: 0.925, blue: 0.918) // #F6ECEA
         }
         if isCached {
@@ -193,15 +193,23 @@ struct LiquidFullWidthCard: View {
             )
         } else {
             let hasLowQuota = snapshot?.hasLowQuota(threshold: threshold) == true
+            let singlePrimaryMeta: String? = {
+                guard let snapshot else { return nil }
+                let primaryRows = snapshot.rows.filter { !$0.isSlimStrip }
+                guard primaryRows.count == 1, let single = primaryRows.first else { return nil }
+                let countdown = single.countdownText(now: now)
+                return countdown.isEmpty ? single.label : "\(single.label) · \(countdown)"
+            }()
             VStack(alignment: .leading, spacing: 0) {
                 LiquidCardHeader(
                     providerID: providerID,
                     snapshot: snapshot,
                     threshold: threshold,
                     now: now,
-                    compact: false
+                    compact: false,
+                    trailingMeta: singlePrimaryMeta
                 )
-                .padding(.bottom, 8)
+                .padding(.bottom, 7)
 
                 cardBody
             }
@@ -248,7 +256,8 @@ struct LiquidFullWidthCard: View {
                             threshold: threshold,
                             isDimmed: snapshot.isDimmed,
                             now: now,
-                            height: slimRows.isEmpty ? 54 : 50
+                            height: slimRows.isEmpty ? 48 : 46,
+                            hideInnerMeta: true
                         )
                     } else if !primaryRows.isEmpty {
                         fallbackTanksGrid(rows: primaryRows, isDimmed: snapshot.isDimmed)
@@ -285,22 +294,21 @@ struct LiquidFullWidthCard: View {
     }
 
     private func multiPoolTanks(sections: [LiquidPoolSection], isDimmed: Bool) -> some View {
-        HStack(alignment: .top, spacing: 9) {
+        let hideGroupTitles = providerID == .antigravity
+        return HStack(alignment: .top, spacing: 10) {
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 let baseTone: LiquidTone = index == 0 ? .sage : .periwinkle
-                let hideDefaultGroupTitle = providerID == .antigravity
-                    && section.title.caseInsensitiveCompare("Gemini") == .orderedSame
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(hideDefaultGroupTitle ? " " : section.title)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
-                        .lineLimit(1)
-                        .padding(.leading, 2)
-                        .opacity(hideDefaultGroupTitle ? 0 : 1)
-                        .accessibilityHidden(hideDefaultGroupTitle)
+                    if !hideGroupTitles {
+                        Text(section.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
+                            .lineLimit(1)
+                            .padding(.leading, 2)
+                    }
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ForEach(section.rows) { row in
                             LiquidVerticalTank(
                                 windowLabel: row.labelWithinGroup,
@@ -391,8 +399,7 @@ struct LiquidCompactDualCard: View {
                 snapshot: snapshot,
                 threshold: threshold,
                 now: now,
-                compact: true,
-                showLowPill: false
+                compact: true
             )
             .padding(.bottom, 7)
 
@@ -407,8 +414,9 @@ struct LiquidCompactDualCard: View {
                             threshold: threshold,
                             isDimmed: snapshot.isDimmed,
                             now: now,
-                            height: 52,
-                            compact: true
+                            height: 33,
+                            compact: true,
+                            metaOutsideAbove: true
                         )
                     }
                     ForEach(slimRows) { row in
@@ -503,59 +511,82 @@ struct LiquidFluidBrickCard: View {
 
                 Spacer(minLength: 2)
             }
+            .padding(.bottom, 6)
 
-            Spacer(minLength: 6)
-
-            if row != nil {
-                VStack(alignment: .leading, spacing: 2) {
-                    LiquidPercentText(
-                        percent: pct,
-                        numberSize: axis == .vertical ? 27 : 23,
-                        percentSize: 11.5,
-                        color: tone.numeralColor(for: colorScheme)
-                    )
-
+            if let row {
+                VStack(spacing: 4) {
                     HStack(spacing: 4) {
                         if !leftMeta.isEmpty {
                             Text(leftMeta)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.88)
                         }
                         Spacer(minLength: 2)
                         if !countdown.isEmpty {
                             Text(countdown)
-                                .monospacedDigit()
+                                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                                .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme).opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
                                 .lineLimit(1)
                         }
                     }
-                    .font(.system(size: 9.5, weight: .regular))
-                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
+                    .padding(.horizontal, 2)
+
+                    let pace = row.weeklyPace(now: now)
+                    let verticalNudge = LiquidPaceLayout.verticalNumeralNudge(for: pace, isDimmed: isDimmed, fraction: fraction)
+                    let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
+                    ZStack {
+                        LiquidSurfaceBackground(
+                            fraction: fraction,
+                            tone: tone,
+                            isLow: isLow,
+                            isCached: isDimmed,
+                            axis: axis == .vertical ? .vertical : .horizontal,
+                            cornerRadius: 13,
+                            pace: pace
+                        )
+
+                        VStack(spacing: 3) {
+                            LiquidPercentText(
+                                percent: pct,
+                                numberSize: axis == .vertical ? 26 : 22,
+                                percentSize: 11.5,
+                                color: tone.numeralColor(for: colorScheme)
+                            )
+                            if let exhaustedReset {
+                                Text(exhaustedReset)
+                                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: true))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                        .offset(y: axis == .vertical ? verticalNudge : 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: max(68, minHeight - 48), maxHeight: .infinity)
                 }
             } else if let snapshot {
                 LiquidEmptyHealthBody(snapshot: snapshot)
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
-        .background {
-            LiquidSurfaceBackground(
-                fraction: fraction,
-                tone: tone,
-                isLow: isLow,
-                isCached: isDimmed,
-                axis: axis == .vertical ? .vertical : .horizontal,
-                cornerRadius: 17
-            )
-            .shadow(
-                color: isHighlighted
-                    ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-                    : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
-                radius: isHighlighted ? 6 : 2,
-                x: 0,
-                y: isHighlighted ? 2 : 1
-            )
-        }
+        .background(
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(LiquidPalette.cardFill(for: colorScheme, highlighted: isHighlighted, hasLowQuota: isLow))
+                .shadow(
+                    color: isHighlighted
+                        ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
+                        : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
+                    radius: isHighlighted ? 6 : 2,
+                    x: 0,
+                    y: isHighlighted ? 2 : 1
+                )
+        )
         .overlay {
             if isDimmed {
                 RoundedRectangle(cornerRadius: 17, style: .continuous)
@@ -588,8 +619,11 @@ struct LiquidFluidBrickCard: View {
         if let plan = snapshot?.planTier, !plan.isEmpty {
             parts.append("\(providerID.displayName) \(plan)")
         }
-        if let resetAt = row?.resetAt {
-            parts.append(DurationFormatter.resetTimeTooltip(for: resetAt, now: now))
+        if let row {
+            let resetInfo = row.resetTooltip(now: now)
+            if !resetInfo.isEmpty {
+                parts.append(resetInfo)
+            }
         }
         return parts.joined(separator: " · ")
     }
@@ -655,7 +689,8 @@ private struct LiquidFullWidthSingleBrick: View {
                 isLow: isLow,
                 isCached: isDimmed,
                 axis: .horizontal,
-                cornerRadius: 17
+                cornerRadius: 17,
+                pace: row.weeklyPace(now: now)
             )
             .shadow(
                 color: isHighlighted
@@ -693,7 +728,9 @@ private struct LiquidFullWidthSingleBrick: View {
         if !row.label.isEmpty {
             parts.append(row.label)
         }
-        if !countdown.isEmpty {
+        if !snapshot.isDimmed, let exhaustedReset = row.exhaustedResetText(now: now) {
+            parts.append(exhaustedReset)
+        } else if !countdown.isEmpty {
             parts.append(countdown)
         }
         return parts.joined(separator: " · ")
@@ -704,8 +741,9 @@ private struct LiquidFullWidthSingleBrick: View {
         if let plan = snapshot.planTier, !plan.isEmpty {
             parts.append("\(providerID.displayName) \(plan)")
         }
-        if let resetAt = row.resetAt {
-            parts.append(DurationFormatter.resetTimeTooltip(for: resetAt, now: now))
+        let resetInfo = row.resetTooltip(now: now)
+        if !resetInfo.isEmpty {
+            parts.append(resetInfo)
         }
         return parts.joined(separator: " · ")
     }
@@ -729,47 +767,66 @@ private struct LiquidVerticalTank: View {
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
-        let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+        let tooltip = row.resetTooltip(now: now)
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : healthyTone)
 
-        VStack(spacing: 0) {
-            Text(windowLabel)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
-                .lineLimit(1)
+        VStack(spacing: 4) {
+            HStack(spacing: 3) {
+                Text(windowLabel)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
+                    .lineLimit(1)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
-            VStack(spacing: 1.5) {
-                LiquidPercentText(
-                    percent: pct,
-                    numberSize: 19,
-                    percentSize: 10.5,
-                    color: tone.numeralColor(for: colorScheme)
+                if !countdown.isEmpty {
+                    Text(countdown)
+                        .font(.system(size: 9, weight: .regular).monospacedDigit())
+                        .foregroundStyle(
+                            isLow
+                                ? tone.numeralColor(for: colorScheme).opacity(colorScheme == .dark ? 0.84 : 0.76)
+                                : LiquidPalette.tertiaryInk(for: colorScheme).opacity(colorScheme == .dark ? 1.0 : 0.82)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .padding(.horizontal, 3)
+
+            let pace = row.weeklyPace(now: now)
+            let verticalNudge = LiquidPaceLayout.verticalNumeralNudge(for: pace, isDimmed: isDimmed, fraction: fraction)
+            let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
+            ZStack {
+                LiquidSurfaceBackground(
+                    fraction: fraction,
+                    tone: tone,
+                    isLow: isLow,
+                    isCached: isDimmed,
+                    axis: .vertical,
+                    cornerRadius: 13,
+                    pace: pace
                 )
 
-                Text(countdown.isEmpty ? " " : countdown)
-                    .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
-                    .lineLimit(1)
-                    .opacity(countdown.isEmpty ? 0 : 1)
+                VStack(spacing: 2.5) {
+                    LiquidPercentText(
+                        percent: pct,
+                        numberSize: 19,
+                        percentSize: 10.5,
+                        color: tone.numeralColor(for: colorScheme)
+                    )
+                    if let exhaustedReset {
+                        Text(exhaustedReset)
+                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: true))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.horizontal, 5)
+                    }
+                }
+                .offset(y: verticalNudge)
             }
-            .padding(.bottom, fraction < 0.22 ? 8 : 0)
-        }
-        .padding(.horizontal, 5)
-        .padding(.top, 9)
-        .padding(.bottom, 9)
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .background {
-            LiquidSurfaceBackground(
-                fraction: fraction,
-                tone: tone,
-                isLow: isLow,
-                isCached: isDimmed,
-                axis: .vertical,
-                cornerRadius: 13
-            )
+            .frame(maxWidth: .infinity)
+            .frame(height: max(84, height - 14))
         }
         .help(tooltip)
     }
@@ -783,6 +840,8 @@ private struct LiquidHorizontalTank: View {
     let now: Date
     var height: CGFloat = 52
     var compact: Bool = false
+    var hideInnerMeta: Bool = false
+    var metaOutsideAbove: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -791,48 +850,94 @@ private struct LiquidHorizontalTank: View {
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
-        let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+        let tooltip = row.resetTooltip(now: now)
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : .sage)
         let numeralColor = tone.numeralColor(for: colorScheme)
 
-        HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                    .font(.system(size: compact ? 11 : 11.5, weight: .medium))
-                    .foregroundStyle(LiquidPalette.primaryInk(for: colorScheme))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .truncationMode(.tail)
-
-                if !countdown.isEmpty {
-                    Text(countdown)
-                        .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                        .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
+        VStack(alignment: .leading, spacing: 3) {
+            if metaOutsideAbove {
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isLow ? numeralColor : LiquidPalette.secondaryInk(for: colorScheme))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    if !countdown.isEmpty {
+                        Text(countdown)
+                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                            .foregroundStyle(isLow ? numeralColor.opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+
+            let pace = row.weeklyPace(now: now)
+            let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
+            let alignPercentLeading = hideInnerMeta && !isDimmed && fraction > 0.005 && (pace?.expectedFraction ?? 0) > 0.72
+            HStack(spacing: 6) {
+                if !hideInnerMeta && !metaOutsideAbove {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(label)
+                            .font(.system(size: compact ? 11 : 11.5, weight: .medium))
+                            .foregroundStyle(LiquidPalette.primaryInk(for: colorScheme))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .truncationMode(.tail)
+
+                        if let exhaustedReset {
+                            Text(exhaustedReset)
+                                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: true))
+                                .lineLimit(1)
+                        } else if !countdown.isEmpty {
+                            Text(countdown)
+                                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                                .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let exhaustedReset {
+                    Text(exhaustedReset)
+                        .font(.system(size: compact ? 9.5 : 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                } else if !alignPercentLeading {
+                    Spacer(minLength: 0)
+                }
+
+                LiquidPercentText(
+                    percent: pct,
+                    numberSize: hideInnerMeta ? 22 : (compact ? 16.5 : 18.5),
+                    percentSize: hideInnerMeta ? 11 : 9.5,
+                    color: numeralColor
+                )
+
+                if alignPercentLeading {
+                    Spacer(minLength: 0)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            LiquidPercentText(
-                percent: pct,
-                numberSize: compact ? 17.5 : 18.5,
-                percentSize: 10,
-                color: numeralColor
-            )
-        }
-        .padding(.horizontal, compact ? 9 : 11)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .background {
-            LiquidSurfaceBackground(
-                fraction: fraction,
-                tone: tone,
-                isLow: isLow,
-                isCached: isDimmed,
-                axis: .horizontal,
-                cornerRadius: 12.5
-            )
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, metaOutsideAbove ? 4 : 7)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background {
+                LiquidSurfaceBackground(
+                    fraction: fraction,
+                    tone: tone,
+                    isLow: isLow,
+                    isCached: isDimmed,
+                    axis: .horizontal,
+                    cornerRadius: metaOutsideAbove ? 11 : 12.5,
+                    pace: pace
+                )
+            }
         }
         .help(tooltip)
     }
@@ -855,14 +960,25 @@ private struct LiquidSlimStripTank: View {
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : .periwinkle)
         let tooltip = buildTooltip()
 
+        let leftSubtitle: String? = {
+            var parts: [String] = []
+            if let detail = row.detailText, !detail.isEmpty {
+                parts.append(detail)
+            }
+            if !compact && !countdown.isEmpty {
+                parts.append(countdown)
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }()
+
         HStack(spacing: compact ? 5 : 6) {
             Text(row.label)
                 .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
                 .foregroundStyle(LiquidPalette.primaryInk(for: colorScheme))
                 .lineLimit(1)
 
-            if let detail = row.detailText, !detail.isEmpty {
-                Text(detail)
+            if let leftSubtitle {
+                Text(leftSubtitle)
                     .font(.system(size: compact ? 9.5 : 10, weight: .regular).monospacedDigit())
                     .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
                     .lineLimit(1)
@@ -871,13 +987,6 @@ private struct LiquidSlimStripTank: View {
             }
 
             Spacer(minLength: 4)
-
-            if !compact && !countdown.isEmpty {
-                Text(countdown)
-                    .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                    .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
-                    .lineLimit(1)
-            }
 
             LiquidPercentText(
                 percent: pct,
@@ -928,7 +1037,7 @@ private struct LiquidDualTileTank: View {
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
         let countdown = row.countdownText(now: now)
-        let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+        let tooltip = row.resetTooltip(now: now)
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : .sage)
 
         VStack(alignment: .leading, spacing: 4) {
@@ -949,11 +1058,13 @@ private struct LiquidDualTileTank: View {
 
                 Spacer(minLength: 2)
 
-                if !countdown.isEmpty {
-                    Text(countdown)
+                let trailingNote = (isDimmed ? nil : row.exhaustedResetText(now: now)) ?? (countdown.isEmpty ? nil : countdown)
+                if let trailingNote {
+                    Text(trailingNote)
                         .font(.system(size: 9.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
         }
@@ -968,7 +1079,8 @@ private struct LiquidDualTileTank: View {
                 isLow: isLow,
                 isCached: isDimmed,
                 axis: .horizontal,
-                cornerRadius: 13
+                cornerRadius: 13,
+                pace: row.weeklyPace(now: now)
             )
         }
         .help(tooltip)
@@ -989,6 +1101,7 @@ private struct LiquidSurfaceBackground: View {
     let isCached: Bool
     let axis: Axis
     let cornerRadius: CGFloat
+    var pace: QuotaPace? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1023,10 +1136,190 @@ private struct LiquidSurfaceBackground: View {
                         .frame(width: fillWidth, height: geo.size.height)
                     }
                 }
+
+                // 7d 周期节奏参考：始终显示轻虚线标记「按时间此刻应剩位置」，仅超支时铺琥珀斜纹
+                if !isCached, clamped > 0.005, let pace {
+                    let expected = pace.expectedFraction
+
+                    if pace.isBurningFast {
+                        let lo = min(clamped, expected)
+                        let hi = max(clamped, expected)
+                        let span = hi - lo
+                        if span > 0.005 {
+                            if axis == .vertical {
+                                LiquidPaceDeficitBand()
+                                    .frame(width: geo.size.width, height: geo.size.height * span)
+                                    .offset(y: -(geo.size.height * lo))
+                            } else {
+                                LiquidPaceDeficitBand()
+                                    .frame(width: geo.size.width * span, height: geo.size.height)
+                                    .offset(x: geo.size.width * lo)
+                            }
+                        }
+                    }
+
+                    if expected > 0.01 {
+                        LiquidPaceTickLine(
+                            isVerticalCard: axis == .vertical,
+                            isBurningFast: pace.isBurningFast,
+                            tone: tone,
+                            expectedFraction: expected,
+                            containerSize: geo.size
+                        )
+                    }
+                }
             }
             .animation(.spring(response: 0.48, dampingFraction: 0.82), value: clamped)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+private struct LiquidPaceDeficitBand: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let baseFill = colorScheme == .dark
+            ? Color(red: 1.00, green: 0.68, blue: 0.30).opacity(0.09)
+            : Color(red: 0.788, green: 0.455, blue: 0.110).opacity(0.085)
+        let stripeColor = colorScheme == .dark
+            ? Color(red: 1.00, green: 0.68, blue: 0.30).opacity(0.24)
+            : Color(red: 0.788, green: 0.455, blue: 0.110).opacity(0.24)
+
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(baseFill))
+            var stripes = Path()
+            let pitch: CGFloat = 6.5
+            let maxExtent = size.width + size.height
+            var offset: CGFloat = -size.height
+            while offset <= maxExtent {
+                stripes.move(to: CGPoint(x: offset, y: size.height))
+                stripes.addLine(to: CGPoint(x: offset + size.height, y: 0))
+                offset += pitch
+            }
+            context.stroke(stripes, with: .color(stripeColor), lineWidth: 2.2)
+        }
+    }
+}
+
+private struct LiquidPaceTickLine: View {
+    let isVerticalCard: Bool
+    let isBurningFast: Bool
+    let tone: LiquidTone
+    let expectedFraction: Double
+    let containerSize: CGSize
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let targetPct = Int((expectedFraction * 100.0).rounded())
+        let strokeColor: Color = {
+            if isBurningFast {
+                return colorScheme == .dark
+                    ? Color(red: 1.00, green: 0.74, blue: 0.36).opacity(0.86)
+                    : Color(red: 0.788, green: 0.455, blue: 0.110).opacity(0.75)
+            }
+            return tone.numeralColor(for: colorScheme)
+                .opacity(colorScheme == .dark ? 0.52 : 0.34)
+        }()
+        let chipTextColor: Color = {
+            if isBurningFast {
+                return colorScheme == .dark
+                    ? Color(red: 1.00, green: 0.80, blue: 0.48)
+                    : Color(red: 0.680, green: 0.360, blue: 0.060)
+            }
+            return tone.numeralColor(for: colorScheme)
+                .opacity(colorScheme == .dark ? 0.94 : 0.84)
+        }()
+        let chipBackground = colorScheme == .dark
+            ? Color.black.opacity(0.48)
+            : Color.white.opacity(0.82)
+        let chipBorder = colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.clear
+
+        if isVerticalCard {
+            let yOffset = containerSize.height * expectedFraction
+            let placeBelowLine = expectedFraction > 0.72 || (expectedFraction >= 0.36 && expectedFraction <= 0.50)
+            let chipYOffset = placeBelowLine ? -(yOffset - 14) : -(yOffset + 3)
+
+            ZStack(alignment: .bottomTrailing) {
+                Path { path in
+                    let inset: CGFloat = 7
+                    path.move(to: CGPoint(x: inset, y: 0.75))
+                    path.addLine(to: CGPoint(x: max(inset, containerSize.width - inset), y: 0.75))
+                }
+                .stroke(
+                    strokeColor,
+                    style: StrokeStyle(lineWidth: 1.25, lineCap: .round, dash: [3.5, 3])
+                )
+                .frame(width: containerSize.width, height: 1.5)
+                .offset(y: -yOffset)
+
+                Text("\(targetPct)%")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(chipTextColor)
+                    .lineLimit(1)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(chipBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(chipBorder, lineWidth: 0.5)
+                            )
+                    )
+                    .padding(.trailing, 5.5)
+                    .offset(y: chipYOffset)
+            }
+            .frame(width: containerSize.width, height: containerSize.height, alignment: .bottom)
+        } else {
+            let xOffset = containerSize.width * expectedFraction
+            let placeLeftOfLine = expectedFraction > 0.24
+            let chipXOffset = placeLeftOfLine ? max(4, xOffset - 29) : min(containerSize.width - 28, xOffset + 4)
+
+            ZStack(alignment: .topLeading) {
+                Path { path in
+                    let inset: CGFloat = 5
+                    path.move(to: CGPoint(x: 0.75, y: inset))
+                    path.addLine(to: CGPoint(x: 0.75, y: max(inset, containerSize.height - inset)))
+                }
+                .stroke(
+                    strokeColor,
+                    style: StrokeStyle(lineWidth: 1.25, lineCap: .round, dash: [3.5, 3])
+                )
+                .frame(width: 1.5, height: containerSize.height)
+                .offset(x: xOffset)
+
+                Text("\(targetPct)%")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(chipTextColor)
+                    .lineLimit(1)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(chipBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(chipBorder, lineWidth: 0.5)
+                            )
+                    )
+                    .offset(x: chipXOffset, y: 5)
+            }
+            .frame(width: containerSize.width, height: containerSize.height, alignment: .leading)
+        }
+    }
+}
+
+private enum LiquidPaceLayout {
+    /// 第 3–4 天虚线落在竖槽正中（36%–64%）时，将居中大数字轻推避开虚线与角标。
+    static func verticalNumeralNudge(for pace: QuotaPace?, isDimmed: Bool, fraction: Double) -> CGFloat {
+        guard !isDimmed, fraction > 0.005, let pace else { return 0 }
+        let expected = pace.expectedFraction
+        guard expected >= 0.36, expected <= 0.64 else { return 0 }
+        return expected > 0.50 ? 18 : -18
     }
 }
 
@@ -1038,7 +1331,7 @@ private struct LiquidCardHeader: View {
     let threshold: Double
     let now: Date
     let compact: Bool
-    var showLowPill: Bool = true
+    var trailingMeta: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1070,20 +1363,11 @@ private struct LiquidCardHeader: View {
         if let snapshot {
             switch snapshot.health {
             case .live:
-                if showLowPill,
-                   let lowest = snapshot.rows
-                    .filter({ $0.isCurrent(at: now) && $0.remainingPercent < threshold })
-                    .min(by: { $0.remainingPercent < $1.remainingPercent })
-                {
-                    let label = compactLowLabel(for: lowest)
-                    let pct = Int(lowest.remainingPercent.rounded())
-                    Text("\(label) · \(pct)%")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(LiquidPalette.alertBadgeText(for: colorScheme))
+                if let trailingMeta, !trailingMeta.isEmpty {
+                    Text(trailingMeta)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
                         .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(LiquidPalette.alertBadgeFill(for: colorScheme)))
                 }
             case .cached(let reason):
                 Text("\(reason) · \(DurationFormatter.relativeAge(since: snapshot.fetchedAt, now: now))")
@@ -1109,21 +1393,6 @@ private struct LiquidCardHeader: View {
                 .controlSize(.mini)
                 .scaleEffect(0.72)
         }
-    }
-
-    private func compactLowLabel(for row: QuotaRow) -> String {
-        if let group = row.group, !group.isEmpty {
-            let shortGroup: String
-            if group.caseInsensitiveCompare("Claude / GPT") == .orderedSame {
-                shortGroup = "Claude/GPT"
-            } else if group.caseInsensitiveCompare("Gemini") == .orderedSame {
-                shortGroup = "Gemini"
-            } else {
-                shortGroup = group
-            }
-            return "\(shortGroup) \(row.labelWithinGroup)"
-        }
-        return row.label
     }
 }
 

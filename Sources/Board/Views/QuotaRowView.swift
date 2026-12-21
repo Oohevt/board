@@ -76,7 +76,8 @@ struct QuotaRowView: View {
     var body: some View {
         let countdown = row.countdownText(now: now)
         let caption = resetCaption(for: countdown)
-        let tooltip = row.resetAt.map { DurationFormatter.resetTimeTooltip(for: $0, now: now) } ?? ""
+        let tooltip = row.resetTooltip(now: now)
+        let pace = isDimmed ? nil : row.weeklyPace(now: now)
 
         VStack(alignment: .leading, spacing: compact ? 5 : 5.5) {
             HStack(alignment: .firstTextBaseline, spacing: compact ? 5 : 6) {
@@ -109,9 +110,11 @@ struct QuotaRowView: View {
                 isLow: isLow,
                 healthyColor: BoardPalette.accent(for: colorScheme),
                 lowColor: BoardPalette.low(for: colorScheme),
-                trackColor: trackColor
+                trackColor: trackColor,
+                pace: pace
             )
             .frame(height: compact ? 3.8 : 4.0)
+            .help(tooltip)
         }
     }
 }
@@ -122,6 +125,9 @@ private struct QuotaProgressBar: View {
     let healthyColor: Color
     let lowColor: Color
     let trackColor: Color
+    var pace: QuotaPace? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geo in
@@ -142,7 +148,50 @@ private struct QuotaProgressBar: View {
                         .fill(healthyColor)
                         .frame(width: fillWidth, height: h)
                 }
+
+                // 7d 周期节奏参考：始终显示轻刻度线标记「按时间此刻应剩位置」，仅超支时铺琥珀斜纹
+                if clamped > 0.005, let pace {
+                    let expected = pace.expectedFraction
+                    let lo = min(clamped, expected)
+                    let hi = max(clamped, expected)
+                    let spanWidth = geo.size.width * (hi - lo)
+                    let leftOffset = geo.size.width * lo
+
+                    if pace.isBurningFast, spanWidth >= 2 {
+                        let base = colorScheme == .dark
+                            ? Color(red: 1.00, green: 0.68, blue: 0.30).opacity(0.28)
+                            : Color(red: 0.788, green: 0.455, blue: 0.110).opacity(0.26)
+                        let stripe = colorScheme == .dark
+                            ? Color(red: 1.00, green: 0.72, blue: 0.34).opacity(0.85)
+                            : Color(red: 0.788, green: 0.455, blue: 0.110).opacity(0.80)
+                        Canvas { context, size in
+                            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(base))
+                            var path = Path()
+                            let pitch: CGFloat = 4.0
+                            var x: CGFloat = -size.height
+                            while x <= size.width + size.height {
+                                path.move(to: CGPoint(x: x, y: size.height))
+                                path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                                x += pitch
+                            }
+                            context.stroke(path, with: .color(stripe), lineWidth: 1.6)
+                        }
+                        .frame(width: spanWidth, height: h)
+                        .offset(x: leftOffset)
+                    }
+
+                    if expected > 0.01 {
+                        let tickColor = pace.isBurningFast
+                            ? (colorScheme == .dark ? Color(red: 1.00, green: 0.74, blue: 0.36) : Color(red: 0.788, green: 0.455, blue: 0.110))
+                            : (colorScheme == .dark ? Color.white.opacity(0.68) : Color.black.opacity(0.32))
+                        Rectangle()
+                            .fill(tickColor)
+                            .frame(width: 1.5, height: h)
+                            .offset(x: max(0, min(geo.size.width - 1.5, geo.size.width * expected - 0.75)))
+                    }
+                }
             }
+            .clipShape(Capsule())
         }
     }
 }
