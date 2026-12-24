@@ -61,6 +61,37 @@ struct BoardTests {
         #expect(short5h.weeklyPace(now: now) == nil)
     }
 
+    @Test func monthlyCyclePace() {
+        let now = Date(timeIntervalSince1970: 1_797_840_000)
+        let cycleStart = now.addingTimeInterval(-6 * 86400 - 10 * 3600)
+        let resetAt = cycleStart.addingTimeInterval(30 * 86400)
+
+        let normal = QuotaRow(
+            id: "cursor-auto",
+            label: "Cursor Models",
+            remainingPercent: 85,
+            resetAt: resetAt,
+            cycleStart: cycleStart
+        )
+        let pace = normal.weeklyPace(now: now)
+        #expect(pace?.totalDays == 30)
+        #expect(pace?.dayIndex == 7)
+        #expect(Int((pace?.expectedRemainingPercent ?? -1).rounded()) == 77)
+        #expect(pace?.isBurningFast == false)
+
+        let fast = QuotaRow(
+            id: "cursor-api",
+            label: "Other Models",
+            remainingPercent: 60,
+            resetAt: resetAt,
+            cycleStart: cycleStart
+        )
+        #expect(fast.weeklyPace(now: now)?.isBurningFast == true)
+
+        let noCycleStart = QuotaRow(id: "cursor-old", label: "Cursor Models", remainingPercent: 80, resetAt: resetAt)
+        #expect(noCycleStart.weeklyPace(now: now) == nil)
+    }
+
     @Test func exhaustedResetCaption() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current

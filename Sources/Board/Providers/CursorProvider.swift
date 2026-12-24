@@ -74,6 +74,7 @@ struct CursorProvider: QuotaProvider {
 
     func parse(_ data: Data, auth: CursorResolvedAuth, cached: ProviderCardSnapshot?, now: Date) throws -> ProviderCardSnapshot {
         let summary = try JSONDecoder().decode(CursorUsageSummaryResponse.self, from: data)
+        let cycleStart = ISO8601Parser.parse(summary.billingCycleStart)
         let resetAt = ISO8601Parser.parse(summary.billingCycleEnd)
         let plan = BoardHTTP.formatPlanName(summary.membershipType) ?? auth.cachedPlan
 
@@ -84,7 +85,8 @@ struct CursorProvider: QuotaProvider {
                     id: "cursor-auto",
                     label: "Cursor Models",
                     remainingPercent: 100.0 - clampPercent(autoUsed),
-                    resetAt: resetAt
+                    resetAt: resetAt,
+                    cycleStart: cycleStart
                 ))
             }
             if let apiUsed = planUsage.apiPercentUsed {
@@ -92,7 +94,8 @@ struct CursorProvider: QuotaProvider {
                     id: "cursor-api",
                     label: "Other Models",
                     remainingPercent: 100.0 - clampPercent(apiUsed),
-                    resetAt: resetAt
+                    resetAt: resetAt,
+                    cycleStart: cycleStart
                 ))
             }
             if rows.isEmpty {
@@ -101,7 +104,8 @@ struct CursorProvider: QuotaProvider {
                         id: "cursor-plan",
                         label: "Plan",
                         remainingPercent: 100.0 - clampPercent(totalUsed),
-                        resetAt: resetAt
+                        resetAt: resetAt,
+                        cycleStart: cycleStart
                     ))
                 } else if let used = planUsage.used, let limit = planUsage.limit, limit > 0 {
                     let usedPct = (used / limit) * 100.0
@@ -109,7 +113,8 @@ struct CursorProvider: QuotaProvider {
                         id: "cursor-plan",
                         label: "Plan",
                         remainingPercent: 100.0 - clampPercent(usedPct),
-                        resetAt: resetAt
+                        resetAt: resetAt,
+                        cycleStart: cycleStart
                     ))
                 }
             }
@@ -122,7 +127,8 @@ struct CursorProvider: QuotaProvider {
                 id: "cursor-overall",
                 label: "Plan",
                 remainingPercent: 100.0 - clampPercent(usedPct),
-                resetAt: resetAt
+                resetAt: resetAt,
+                cycleStart: cycleStart
             ))
         }
 

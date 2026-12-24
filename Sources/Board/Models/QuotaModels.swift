@@ -45,6 +45,7 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
     let group: String?
     let detailText: String?
     let isCompactStrip: Bool?
+    let cycleStart: Date?
 
     init(
         id: String,
@@ -54,7 +55,8 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         resetFallbackText: String? = nil,
         group: String? = nil,
         detailText: String? = nil,
-        isCompactStrip: Bool? = nil
+        isCompactStrip: Bool? = nil,
+        cycleStart: Date? = nil
     ) {
         self.id = id
         self.label = label
@@ -64,6 +66,7 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         self.group = group
         self.detailText = detailText
         self.isCompactStrip = isCompactStrip
+        self.cycleStart = cycleStart
     }
 
     var isSlimStrip: Bool {
@@ -95,24 +98,38 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
         return resetFallbackText ?? ""
     }
 
-    /// 仅针对 7d 周期窗口按天计算目标进度（每天 1/7 ≈ 14.3%，不干扰 5h、按月/API 等其他窗口）。
+    /// 针对 7d 周期窗口或带明确起止时间的计费周期（如 Cursor 按月额度）按天计算目标进度。
     func weeklyPace(now: Date = Date()) -> QuotaPace? {
-        guard !isSlimStrip,
-              labelWithinGroup.caseInsensitiveCompare("7d") == .orderedSame,
-              let resetAt
-        else {
+        guard !isSlimStrip, let resetAt else {
             return nil
         }
-        let remainingSeconds = resetAt.timeIntervalSince(now)
         let daySeconds: TimeInterval = 24 * 3600
-        let cycleSeconds: TimeInterval = 7 * daySeconds
-        guard remainingSeconds > 0, remainingSeconds <= cycleSeconds else {
+        let remainingSeconds = resetAt.timeIntervalSince(now)
+        guard remainingSeconds > 0 else {
             return nil
         }
-        // 今天之后还剩几个整天（6...0），对应当前处于第 1...7 天
-        let fullDaysAfterToday = min(6, max(0, Int(floor(remainingSeconds / daySeconds))))
-        let dayIndex = 7 - fullDaysAfterToday
-        let expectedRemaining = (Double(fullDaysAfterToday) / 7.0) * 100.0
+
+        let totalDays: Int
+        if labelWithinGroup.caseInsensitiveCompare("7d") == .orderedSame {
+            guard remainingSeconds <= 7 * daySeconds else { return nil }
+            totalDays = 7
+        } else if let cycleStart {
+            let cycleSeconds = resetAt.timeIntervalSince(cycleStart)
+            guard cycleSeconds >= 2 * daySeconds,
+                  cycleSeconds <= 366 * daySeconds,
+                  remainingSeconds <= cycleSeconds + daySeconds
+            else {
+                return nil
+            }
+            totalDays = max(2, Int((cycleSeconds / daySeconds).rounded()))
+        } else {
+            return nil
+        }
+
+        // 今天之后还剩几个整天（totalDays-1...0），对应当前处于第 1...totalDays 天
+        let fullDaysAfterToday = min(totalDays - 1, max(0, Int(floor(remainingSeconds / daySeconds))))
+        let dayIndex = totalDays - fullDaysAfterToday
+        let expectedRemaining = (Double(fullDaysAfterToday) / Double(totalDays)) * 100.0
         let delta = remainingPercent - expectedRemaining
         let remainingDays = max(Double(fullDaysAfterToday) + 1.0, 1.0)
         let suggestedDaily = remainingPercent / remainingDays
@@ -120,7 +137,8 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
             dayIndex: dayIndex,
             expectedRemainingPercent: expectedRemaining,
             deltaPercent: delta,
-            suggestedDailyPercent: suggestedDaily
+            suggestedDailyPercent: suggestedDaily,
+            totalDays: totalDays
         )
     }
 
@@ -148,14 +166,16 @@ struct QuotaRow: Identifiable, Codable, Equatable, Sendable {
 }
 
 struct QuotaPace: Equatable, Sendable {
-    /// 当前处于 7 天周期的第几天（1...7）
+    /// 当前处于周期的第几天（1...totalDays）
     let dayIndex: Int
-    /// 按每天 1/7 推进，今天结束后理论上应剩余的百分比（0...85.7）
+    /// 按每天均匀推进，今天结束后理论上应剩余的百分比
     let expectedRemainingPercent: Double
     /// 实际剩余 - 今日应剩：正数表示今天还能用，负数表示已超前消耗
     let deltaPercent: Double
     /// 包含今天在内的剩余天数，日均建议消耗百分比
     let suggestedDailyPercent: Double
+    /// 周期总天数（7d 窗口为 7，按月订阅为真实账期天数）
+    var totalDays: Int = 7
 
     var showsGapBand: Bool {
         abs(deltaPercent) >= 3.0
@@ -172,8 +192,8 @@ struct QuotaPace: Equatable, Sendable {
     var tooltipSummary: String {
         let expected = Int(expectedRemainingPercent.rounded())
         let delta = Int(deltaPercent.rounded())
-        if dayIndex >= 7 {
-            return "第 7 天 · 最后一天，剩余 \(Int((expectedRemainingPercent + deltaPercent).rounded()))% 可用完"
+        if dayIndex >= totalDays {
+            return "第 \(totalDays) 天 · 最后一天，剩余 \(Int((expectedRemainingPercent + deltaPercent).rounded()))% 可用完"
         }
         if delta < -3 {
             let daily = max(1, Int(suggestedDailyPercent.rounded()))

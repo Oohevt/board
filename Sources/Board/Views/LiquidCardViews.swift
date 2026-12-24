@@ -877,7 +877,9 @@ private struct LiquidHorizontalTank: View {
 
             let pace = row.weeklyPace(now: now)
             let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
-            let alignPercentLeading = hideInnerMeta && !isDimmed && fraction > 0.005 && (pace?.expectedFraction ?? 0) > 0.72
+            let canAlignLeading = hideInnerMeta || metaOutsideAbove
+            let leadingThreshold: Double = compact ? 0.55 : 0.72
+            let alignPercentLeading = canAlignLeading && !isDimmed && fraction > 0.005 && (pace?.expectedFraction ?? 0) > leadingThreshold
             HStack(spacing: 6) {
                 if !hideInnerMeta && !metaOutsideAbove {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1240,8 +1242,8 @@ private struct LiquidPaceTickLine: View {
 
         if isVerticalCard {
             let yOffset = containerSize.height * expectedFraction
-            let placeBelowLine = expectedFraction > 0.72 || (expectedFraction >= 0.36 && expectedFraction <= 0.50)
-            let chipYOffset = placeBelowLine ? -(yOffset - 14) : -(yOffset + 3)
+            let placeBelowLine = expectedFraction > 0.72 || (expectedFraction >= 0.22 && expectedFraction <= 0.50)
+            let chipYOffset = placeBelowLine ? min(-3, -(yOffset - 16.5)) : -(yOffset + 3)
 
             ZStack(alignment: .bottomTrailing) {
                 Path { path in
@@ -1278,6 +1280,7 @@ private struct LiquidPaceTickLine: View {
             let xOffset = containerSize.width * expectedFraction
             let placeLeftOfLine = expectedFraction > 0.24
             let chipXOffset = placeLeftOfLine ? max(4, xOffset - 29) : min(containerSize.width - 28, xOffset + 4)
+            let chipYOffset: CGFloat = containerSize.height <= 36 ? max(3, (containerSize.height - 14) / 2) : 5
 
             ZStack(alignment: .topLeading) {
                 Path { path in
@@ -1306,7 +1309,7 @@ private struct LiquidPaceTickLine: View {
                                     .strokeBorder(chipBorder, lineWidth: 0.5)
                             )
                     )
-                    .offset(x: chipXOffset, y: 5)
+                    .offset(x: chipXOffset, y: chipYOffset)
             }
             .frame(width: containerSize.width, height: containerSize.height, alignment: .leading)
         }
