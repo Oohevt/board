@@ -21,7 +21,32 @@ enum DashboardLayoutStyle: String, CaseIterable, Codable, Identifiable, Sendable
         switch self {
         case .bars: "通栏进度条卡片，支持直接拖拽排序"
         case .rings: "关注平台置顶突出，其余按环形仪表排布"
-        case .liquid: "关注平台置顶，充液积木可拖拽排布"
+        case .liquid: "原生液态玻璃质感，关注置顶，充液积木可拖拽"
+        }
+    }
+}
+
+/// 对齐 macOS 系统设置「外观 → Liquid Glass」的通透度与色调档位。
+enum LiquidGlassStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case clear
+    case regular
+    case tinted
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .clear: "透明"
+        case .regular: "标准"
+        case .tinted: "色调"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .clear: "高通透晶莹折射"
+        case .regular: "均衡通透与清晰度"
+        case .tinted: "加深底色与对比度"
         }
     }
 }
@@ -73,6 +98,7 @@ final class SettingsStore {
         static let showLowestQuotaInMenuBar = "board.showLowestQuotaInMenuBar"
         static let menuBarDisplayMode = "board.menuBarDisplayMode"
         static let dashboardLayoutStyle = "board.dashboardLayoutStyle"
+        static let liquidGlassStyle = "board.liquidGlassStyle"
         static let openAIMonthlyBudgetUSD = "board.openAIMonthlyBudgetUSD"
         static let openAICostOffsetUSD = "board.openAICostOffsetUSD"
         static let openAICostOffsetCycleStart = "board.openAICostOffsetCycleStart"
@@ -139,6 +165,12 @@ final class SettingsStore {
     var dashboardLayoutStyle: DashboardLayoutStyle {
         didSet {
             defaults.set(dashboardLayoutStyle.rawValue, forKey: Keys.dashboardLayoutStyle)
+        }
+    }
+
+    var liquidGlassStyle: LiquidGlassStyle {
+        didSet {
+            defaults.set(liquidGlassStyle.rawValue, forKey: Keys.liquidGlassStyle)
         }
     }
 
@@ -274,6 +306,13 @@ final class SettingsStore {
         } else {
             // 默认切换到最新设计的环形仪表，用户可随时在设置中切回横条卡片
             self.dashboardLayoutStyle = .rings
+        }
+        if let rawGlass = defaults.string(forKey: Keys.liquidGlassStyle),
+           let glass = LiquidGlassStyle(rawValue: rawGlass)
+        {
+            self.liquidGlassStyle = glass
+        } else {
+            self.liquidGlassStyle = .regular
         }
         let savedBudget = defaults.double(forKey: Keys.openAIMonthlyBudgetUSD)
         self.openAIMonthlyBudgetUSD = savedBudget.isFinite && savedBudget >= 1 ? savedBudget : 100

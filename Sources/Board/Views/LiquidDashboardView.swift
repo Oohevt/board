@@ -12,6 +12,7 @@ struct LiquidDashboardView: View {
     let snapshots: [ProviderID: ProviderCardSnapshot]
     let threshold: Double
     let now: Date
+    let glassStyle: LiquidGlassStyle
     let cancelDragToken: Int
     let onDraggingChange: (Bool) -> Void
     let onReorderVisible: ([ProviderID]) -> Void
@@ -102,6 +103,7 @@ struct LiquidDashboardView: View {
                 snapshots: snapshots,
                 threshold: threshold,
                 now: now,
+                glassStyle: glassStyle,
                 draggingProvider: draggingProvider,
                 isSettling: isSettling,
                 activeSnapZoneStyle: activeSnapBadge,
@@ -116,12 +118,20 @@ struct LiquidDashboardView: View {
             // 顶层悬浮拖拽卡片：一次性 GPU 纹理光栅化，拖拽时微微半透露出下方磁吸区，松手平滑飞入落位
             if let draggingProvider, draggedSlotFrame.width > 1 {
                 let frame = ghostDisplayFrame
+                let ghostTintOpacity: Double = {
+                    switch glassStyle {
+                    case .clear: colorScheme == .dark ? 0.52 : 0.62
+                    case .regular: colorScheme == .dark ? 0.68 : 0.78
+                    case .tinted: colorScheme == .dark ? 0.86 : 0.92
+                    }
+                }()
                 LiquidDragGhostCard(
                     providerID: draggingProvider,
                     kind: draggedGhostKind,
                     snapshot: snapshots[draggingProvider],
                     threshold: threshold,
                     now: now,
+                    glassStyle: glassStyle,
                     isHighlighted: pinnedProvider == draggingProvider
                 )
                 .equatable()
@@ -130,7 +140,10 @@ struct LiquidDashboardView: View {
                 .drawingGroup()
                 .background(
                     RoundedRectangle(cornerRadius: 17, style: .continuous)
-                        .fill(colorScheme == .dark ? Color(red: 0.14, green: 0.15, blue: 0.17) : Color.white)
+                        .fill(
+                            (colorScheme == .dark ? Color(red: 0.14, green: 0.15, blue: 0.17) : Color.white)
+                                .opacity(ghostTintOpacity)
+                        )
                         .shadow(
                             color: Color.black.opacity(isSettling ? 0.04 : (colorScheme == .dark ? 0.45 : 0.18)),
                             radius: isSettling ? 4 : 14,
@@ -145,6 +158,7 @@ struct LiquidDashboardView: View {
                 .zIndex(50)
             }
         }
+        .environment(\.liquidGlassStyle, glassStyle)
         .coordinateSpace(name: Self.gridCoordinateSpace)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
@@ -380,6 +394,7 @@ private struct LiquidBentoGrid: View, Equatable {
     let snapshots: [ProviderID: ProviderCardSnapshot]
     let threshold: Double
     let now: Date
+    let glassStyle: LiquidGlassStyle
     let draggingProvider: ProviderID?
     let isSettling: Bool
     let activeSnapZoneStyle: LiquidSnapZoneStyle
@@ -393,6 +408,7 @@ private struct LiquidBentoGrid: View, Equatable {
             && lhs.snapshots == rhs.snapshots
             && lhs.threshold == rhs.threshold
             && lhs.now == rhs.now
+            && lhs.glassStyle == rhs.glassStyle
             && lhs.draggingProvider == rhs.draggingProvider
             && lhs.isSettling == rhs.isSettling
             && lhs.activeSnapZoneStyle == rhs.activeSnapZoneStyle
@@ -625,6 +641,7 @@ private struct LiquidDragGhostCard: View, Equatable {
     let snapshot: ProviderCardSnapshot?
     let threshold: Double
     let now: Date
+    let glassStyle: LiquidGlassStyle
     let isHighlighted: Bool
 
     nonisolated static func == (lhs: LiquidDragGhostCard, rhs: LiquidDragGhostCard) -> Bool {
@@ -633,6 +650,7 @@ private struct LiquidDragGhostCard: View, Equatable {
             && lhs.snapshot == rhs.snapshot
             && lhs.threshold == rhs.threshold
             && lhs.now == rhs.now
+            && lhs.glassStyle == rhs.glassStyle
             && lhs.isHighlighted == rhs.isHighlighted
     }
 

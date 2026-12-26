@@ -188,12 +188,18 @@ final class AppState {
                     LowQuotaNotifier.shared.evaluate(snapshots: [id: result],
                         visibleProviders: settings.visibleProviders, threshold: settings.lowQuotaThreshold,
                         enabled: settings.lowQuotaNotificationsEnabled, now: now)
-                    await cache.saveBatch([result])
                 }
                 guard !Task.isCancelled else { return }
                 jobs[id] = nil
                 if jobs.isEmpty {
                     isRefreshing = false
+                    let liveSnapshots = snapshots.values.filter {
+                        if case .live = $0.health { return true }
+                        return false
+                    }
+                    if !liveSnapshots.isEmpty {
+                        await cache.saveBatch(Array(liveSnapshots))
+                    }
                     await cache.saveDiagnostics(snapshots)
                 }
             }

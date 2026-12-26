@@ -91,6 +91,7 @@ struct MenuBarPopoverView: View {
                         snapshots: state.snapshots,
                         threshold: state.settings.lowQuotaThreshold,
                         now: state.now,
+                        glassStyle: state.settings.liquidGlassStyle,
                         cancelDragToken: state.cancelDashboardDragToken,
                         onDraggingChange: { dragging in
                             state.isDraggingDashboardCard = dragging
@@ -233,12 +234,26 @@ struct MenuBarPopoverView: View {
                 resetDragState()
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular))
-        .overlay(
-            RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular)
-                .strokeBorder(outerBorderColor, lineWidth: 0.5)
-                .allowsHitTesting(false)
+        .clipShape(
+            RoundedRectangle(
+                cornerRadius: Self.outerCornerRadius,
+                style: usesNativeGlassPopoverBorder ? .continuous : .circular
+            )
         )
+        .overlay {
+            if !usesNativeGlassPopoverBorder {
+                RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular)
+                    .strokeBorder(outerBorderColor, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var usesNativeGlassPopoverBorder: Bool {
+        if #available(macOS 26.0, *) {
+            return state.settings.dashboardLayoutStyle == .liquid
+        }
+        return false
     }
 
     // MARK: - Card Drag Reordering
@@ -514,25 +529,60 @@ struct MenuBarPopoverView: View {
             .padding(.leading, 10)
             .padding(.trailing, 3)
             .frame(height: 24)
-            .background(
-                Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.085) : Color.white.opacity(0.90))
-                    .shadow(
-                        color: colorScheme == .dark ? .clear : Color.black.opacity(0.045),
-                        radius: 4,
-                        x: 0,
-                        y: 1.5
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06),
-                        lineWidth: 0.6
-                    )
-            )
+            .modifier(LiquidDockGlassCapsuleModifier(glassStyle: state.settings.liquidGlassStyle))
 
             Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct LiquidDockGlassCapsuleModifier: ViewModifier {
+    let glassStyle: LiquidGlassStyle
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(resolvedGlass, in: .capsule)
+        } else {
+            content
+                .background(
+                    Capsule()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.085) : Color.white.opacity(0.90))
+                        .shadow(
+                            color: colorScheme == .dark ? .clear : Color.black.opacity(0.045),
+                            radius: 4,
+                            x: 0,
+                            y: 1.5
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06),
+                            lineWidth: 0.6
+                        )
+                )
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private var resolvedGlass: Glass {
+        switch glassStyle {
+        case .clear:
+            let tint = colorScheme == .dark
+                ? Color.white.opacity(0.05)
+                : Color.white.opacity(0.42)
+            return .clear.tint(tint).interactive()
+        case .regular:
+            let tint = colorScheme == .dark
+                ? Color.white.opacity(0.08)
+                : Color.white.opacity(0.68)
+            return .regular.tint(tint).interactive()
+        case .tinted:
+            let tint = colorScheme == .dark
+                ? Color(red: 0.14, green: 0.16, blue: 0.20).opacity(0.54)
+                : Color.white.opacity(0.86)
+            return .regular.tint(tint).interactive()
         }
     }
 }

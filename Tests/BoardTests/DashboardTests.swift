@@ -41,4 +41,35 @@ struct DashboardTests {
             }
         }
     }
+
+    @Test(arguments: LiquidGlassStyle.allCases)
+    func renderLiquidGlassTiers(_ tier: LiquidGlassStyle) throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        settings.dashboardLayoutStyle = .liquid
+        settings.liquidGlassStyle = tier
+
+        let reloaded = SettingsStore(defaults: defaults)
+        #expect(reloaded.liquidGlassStyle == tier)
+
+        let state = AppState(settings: reloaded, start: false)
+        let reset = Date().addingTimeInterval(23456)
+        let week = QuotaRow(id: "week", label: "7d", remainingPercent: 42, resetAt: reset)
+        let api = QuotaRow(id: "api", label: "API", remainingPercent: 89, resetAt: reset,
+                           detailText: "$89 / $100", isCompactStrip: true)
+        state.snapshots = [.codex: sample([week, api]), .grokBot: sample([week], id: .grokBot)]
+
+        for scheme in [ColorScheme.light, .dark] {
+            let view = MenuBarPopoverView(state: state, onOpenSettings: {}, onContentHeightChange: { _ in })
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            #expect(image.width == 720)
+            #expect(image.height > 200)
+        }
+    }
 }

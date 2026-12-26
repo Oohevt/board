@@ -301,6 +301,10 @@ struct AntigravityProvider: QuotaProvider {
         return nil
     }
 
+    private static let rpcMetadataBody: Data = Data(
+        #"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#.utf8
+    )
+
     private func postDaemonRPC(
         session: URLSession,
         scheme: String,
@@ -318,14 +322,7 @@ struct AntigravityProvider: QuotaProvider {
         if let csrfToken, !csrfToken.isEmpty {
             req.setValue(csrfToken, forHTTPHeaderField: "X-Codeium-Csrf-Token")
         }
-        let body: [String: Any] = [
-            "metadata": [
-                "ideName": "antigravity",
-                "extensionName": "antigravity",
-                "locale": "en"
-            ]
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.httpBody = Self.rpcMetadataBody
 
         do {
             let (respData, resp) = try await session.data(for: req)

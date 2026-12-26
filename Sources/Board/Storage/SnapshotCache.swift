@@ -4,6 +4,8 @@ actor SnapshotCache {
     static let shared = SnapshotCache()
 
     private let fileURL: URL
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
     private var memory: [ProviderID: ProviderCardSnapshot] = [:]
     private var loaded = false
 
@@ -14,6 +16,13 @@ actor SnapshotCache {
             ?? FileManager.default.temporaryDirectory
         let dir = directory ?? base.appendingPathComponent("Board", isDirectory: true)
         self.fileURL = dir.appendingPathComponent("snapshots.json", isDirectory: false)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        self.encoder = enc
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        self.decoder = dec
     }
 
     func remove(_ ids: Set<ProviderID>) {
@@ -55,9 +64,6 @@ actor SnapshotCache {
             raw[k.rawValue] = v
             raw[k.rawValue]?.apiSpend = nil
         }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(raw) {
             if (try? data.write(to: diagURL, options: .atomic)) != nil { diagnostics = snapshots }
         }
@@ -67,8 +73,6 @@ actor SnapshotCache {
         guard !loaded else { return }
         loaded = true
         guard let data = try? Data(contentsOf: fileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         if let decoded = try? decoder.decode([String: ProviderCardSnapshot].self, from: data) {
             var map: [ProviderID: ProviderCardSnapshot] = [:]
             for (k, v) in decoded {
@@ -88,9 +92,6 @@ actor SnapshotCache {
             raw[k.rawValue] = v
             raw[k.rawValue]?.apiSpend = nil
         }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(raw) {
             try? data.write(to: fileURL, options: .atomic)
         }

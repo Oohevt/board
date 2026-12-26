@@ -78,24 +78,58 @@ struct SettingsGeneralPageView: View {
     }
 
     private var dashboardStyleRow: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("看板卡片样式")
-                    .font(.system(size: 13, weight: .medium))
-                Text(state.settings.dashboardLayoutStyle.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("看板卡片样式")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(state.settings.dashboardLayoutStyle.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                SegmentedPill(
+                    options: DashboardLayoutStyle.allCases,
+                    selection: Binding(
+                        get: { state.settings.dashboardLayoutStyle },
+                        set: { style in
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                state.settings.dashboardLayoutStyle = style
+                            }
+                        }
+                    ),
+                    label: \.label
+                )
             }
-            Spacer(minLength: 4)
-            SegmentedPill(
-                options: DashboardLayoutStyle.allCases,
-                selection: Binding(
-                    get: { state.settings.dashboardLayoutStyle },
-                    set: { state.settings.dashboardLayoutStyle = $0 }
-                ),
-                label: \.label
-            )
+
+            if state.settings.dashboardLayoutStyle == .liquid {
+                HStack(spacing: 6) {
+                    Text("Liquid Glass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+
+                    Text("· \(state.settings.liquidGlassStyle.hint)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 6)
+
+                    SegmentedPill(
+                        options: LiquidGlassStyle.allCases,
+                        selection: Binding(
+                            get: { state.settings.liquidGlassStyle },
+                            set: { tier in
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    state.settings.liquidGlassStyle = tier
+                                }
+                            }
+                        ),
+                        label: \.label
+                    )
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

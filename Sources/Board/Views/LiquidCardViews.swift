@@ -1,5 +1,146 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var liquidGlassStyle: LiquidGlassStyle = .regular
+}
+
+// MARK: - Translucent Glass-Inset Card & Pace Chip Modifiers
+// 外层弹窗已使用原生 NSGlassEffectView；内层卡片采用通透玻璃内衬 + 镜面高光描边，
+// 避免在 NSGlassEffectView 内部二次嵌套 .glassEffect(.regular) 导致浅色模式下发灰浑浊。
+
+private struct LiquidGlassCardModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let highlighted: Bool
+    let hasLowQuota: Bool
+    let isDimmed: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassStyle) private var glassStyle
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(
+                shape
+                    .fill(
+                        LiquidPalette.cardFill(
+                            for: colorScheme,
+                            glassStyle: glassStyle,
+                            highlighted: highlighted,
+                            hasLowQuota: hasLowQuota
+                        )
+                    )
+                    .shadow(
+                        color: highlighted
+                            ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.06))
+                            : (colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.035)),
+                        radius: highlighted ? 7 : 3,
+                        x: 0,
+                        y: highlighted ? 2.5 : 1
+                    )
+            )
+            .overlay {
+                if isDimmed {
+                    shape
+                        .strokeBorder(
+                            LiquidPalette.dashedCachedBorder(for: colorScheme),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        )
+                } else if highlighted || hasLowQuota {
+                    shape
+                        .strokeBorder(
+                            LiquidPalette.cardBorder(
+                                for: colorScheme,
+                                highlighted: highlighted,
+                                hasLowQuota: hasLowQuota
+                            ),
+                            lineWidth: highlighted ? 0.95 : 0.7
+                        )
+                } else {
+                    shape
+                        .strokeBorder(specularRimGradient, lineWidth: 0.7)
+                }
+            }
+    }
+
+    private var specularRimGradient: LinearGradient {
+        if colorScheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color.white.opacity(glassStyle == .clear ? 0.24 : 0.18),
+                    Color.white.opacity(0.06),
+                    Color.white.opacity(0.10)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+        return LinearGradient(
+            colors: [
+                Color.white.opacity(glassStyle == .clear ? 0.82 : 0.92),
+                Color.white.opacity(0.28),
+                Color.black.opacity(0.05)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+}
+
+private struct LiquidGlassPaceChipModifier: ViewModifier {
+    let isBurningFast: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassStyle) private var glassStyle
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+        let chipBackground: Color = {
+            if isBurningFast {
+                return colorScheme == .dark
+                    ? Color(red: 0.16, green: 0.12, blue: 0.06).opacity(0.70)
+                    : Color(red: 1.0, green: 0.97, blue: 0.90).opacity(0.90)
+            }
+            return colorScheme == .dark
+                ? Color.black.opacity(glassStyle == .clear ? 0.44 : 0.52)
+                : Color.white.opacity(glassStyle == .clear ? 0.78 : 0.88)
+        }()
+        let chipBorder: Color = colorScheme == .dark
+            ? Color.white.opacity(0.18)
+            : Color.white.opacity(0.85)
+        content
+            .background(
+                shape
+                    .fill(chipBackground)
+                    .overlay(
+                        shape.strokeBorder(chipBorder, lineWidth: 0.5)
+                    )
+            )
+    }
+}
+
+extension View {
+    func liquidGlassCard(
+        cornerRadius: CGFloat = 17,
+        highlighted: Bool = false,
+        hasLowQuota: Bool = false,
+        isDimmed: Bool = false
+    ) -> some View {
+        modifier(
+            LiquidGlassCardModifier(
+                cornerRadius: cornerRadius,
+                highlighted: highlighted,
+                hasLowQuota: hasLowQuota,
+                isDimmed: isDimmed
+            )
+        )
+    }
+
+    func liquidGlassPaceChip(isBurningFast: Bool) -> some View {
+        modifier(LiquidGlassPaceChipModifier(isBurningFast: isBurningFast))
+    }
+}
+
 // MARK: - Palette & Tone System (Light & Dark)
 
 enum LiquidTone {
@@ -8,50 +149,79 @@ enum LiquidTone {
     case coral
     case mist
 
-    func gradientColors(for scheme: ColorScheme) -> [Color] {
+    func gradientColors(for scheme: ColorScheme, glassStyle: LiquidGlassStyle = .regular) -> [Color] {
+        let lightAlpha: (Double, Double) = {
+            switch glassStyle {
+            case .clear: (0.56, 0.42)
+            case .regular: (0.76, 0.64)
+            case .tinted: (0.94, 0.86)
+            }
+        }()
+        let darkScale: Double = {
+            switch glassStyle {
+            case .clear: 0.80
+            case .regular: 1.00
+            case .tinted: 1.24
+            }
+        }()
+
         switch (self, scheme) {
         case (.sage, .light):
             return [
-                Color(red: 0.788, green: 0.925, blue: 0.878), // #C9ECE0
-                Color(red: 0.690, green: 0.878, blue: 0.808)  // #B0E0CE
+                Color(red: 0.640, green: 0.895, blue: 0.815).opacity(lightAlpha.0),
+                Color(red: 0.530, green: 0.835, blue: 0.740).opacity(lightAlpha.1)
             ]
         case (.sage, .dark):
             return [
-                Color(red: 0.220, green: 0.640, blue: 0.490).opacity(0.42),
-                Color(red: 0.145, green: 0.490, blue: 0.375).opacity(0.30)
+                Color(red: 0.220, green: 0.660, blue: 0.505).opacity(min(0.62, 0.42 * darkScale)),
+                Color(red: 0.145, green: 0.500, blue: 0.385).opacity(min(0.48, 0.30 * darkScale))
             ]
         case (.periwinkle, .light):
             return [
-                Color(red: 0.875, green: 0.902, blue: 0.988), // #DFE6FC
-                Color(red: 0.796, green: 0.835, blue: 0.969)  // #CBD5F7
+                Color(red: 0.780, green: 0.835, blue: 0.985).opacity(lightAlpha.0),
+                Color(red: 0.680, green: 0.750, blue: 0.965).opacity(lightAlpha.1)
             ]
         case (.periwinkle, .dark):
             return [
-                Color(red: 0.450, green: 0.530, blue: 0.890).opacity(0.40),
-                Color(red: 0.330, green: 0.400, blue: 0.750).opacity(0.28)
+                Color(red: 0.460, green: 0.545, blue: 0.910).opacity(min(0.60, 0.40 * darkScale)),
+                Color(red: 0.340, green: 0.415, blue: 0.770).opacity(min(0.45, 0.28 * darkScale))
             ]
         case (.coral, .light):
             return [
-                Color(red: 0.988, green: 0.835, blue: 0.804), // #FCD5CD
-                Color(red: 0.973, green: 0.749, blue: 0.706)  // #F8BFB4
+                Color(red: 0.985, green: 0.755, blue: 0.715).opacity(lightAlpha.0),
+                Color(red: 0.960, green: 0.655, blue: 0.605).opacity(lightAlpha.1)
             ]
         case (.coral, .dark):
             return [
-                Color(red: 0.960, green: 0.380, blue: 0.310).opacity(0.44),
-                Color(red: 0.820, green: 0.250, blue: 0.210).opacity(0.30)
+                Color(red: 0.960, green: 0.385, blue: 0.315).opacity(min(0.62, 0.44 * darkScale)),
+                Color(red: 0.820, green: 0.255, blue: 0.215).opacity(min(0.46, 0.30 * darkScale))
             ]
         case (.mist, .light):
             return [
-                Color(red: 0.878, green: 0.910, blue: 0.925), // #E0E8EC
-                Color(red: 0.812, green: 0.863, blue: 0.886)  // #CFDCE2
+                Color(red: 0.820, green: 0.865, blue: 0.890).opacity(lightAlpha.0),
+                Color(red: 0.745, green: 0.810, blue: 0.845).opacity(lightAlpha.1)
             ]
         case (.mist, .dark):
             return [
-                Color(red: 0.600, green: 0.680, blue: 0.740).opacity(0.28),
-                Color(red: 0.470, green: 0.550, blue: 0.610).opacity(0.18)
+                Color(red: 0.600, green: 0.680, blue: 0.740).opacity(min(0.42, 0.28 * darkScale)),
+                Color(red: 0.470, green: 0.550, blue: 0.610).opacity(min(0.30, 0.18 * darkScale))
             ]
         @unknown default:
             return [Color.accentColor.opacity(0.25), Color.accentColor.opacity(0.18)]
+        }
+    }
+
+    func meniscusColor(for scheme: ColorScheme) -> Color {
+        switch (self, scheme) {
+        case (.sage, .light): Color.white.opacity(0.62)
+        case (.sage, .dark): Color(red: 0.64, green: 0.96, blue: 0.84).opacity(0.38)
+        case (.periwinkle, .light): Color.white.opacity(0.64)
+        case (.periwinkle, .dark): Color(red: 0.78, green: 0.84, blue: 1.00).opacity(0.38)
+        case (.coral, .light): Color.white.opacity(0.58)
+        case (.coral, .dark): Color(red: 1.00, green: 0.72, blue: 0.66).opacity(0.38)
+        case (.mist, .light): Color.white.opacity(0.50)
+        case (.mist, .dark): Color.white.opacity(0.22)
+        @unknown default: Color.white.opacity(0.35)
         }
     }
 
@@ -71,20 +241,43 @@ enum LiquidTone {
 }
 
 enum LiquidPalette {
-    static func cardFill(for scheme: ColorScheme, highlighted: Bool, hasLowQuota: Bool = false) -> Color {
+    static func cardFill(
+        for scheme: ColorScheme,
+        glassStyle: LiquidGlassStyle = .regular,
+        highlighted: Bool,
+        hasLowQuota: Bool = false
+    ) -> Color {
         if highlighted {
             if hasLowQuota {
-                return scheme == .dark
-                    ? Color(red: 0.920, green: 0.340, blue: 0.280).opacity(0.085)
-                    : Color.white.opacity(0.95)
+                switch (scheme, glassStyle) {
+                case (.dark, .clear): return Color(red: 0.920, green: 0.340, blue: 0.280).opacity(0.10)
+                case (.dark, .regular): return Color(red: 0.920, green: 0.340, blue: 0.280).opacity(0.13)
+                case (.dark, .tinted): return Color(red: 0.920, green: 0.340, blue: 0.280).opacity(0.16)
+                case (.light, .clear): return Color.white.opacity(0.56)
+                case (.light, .regular): return Color.white.opacity(0.78)
+                case (.light, .tinted): return Color.white.opacity(0.92)
+                @unknown default: return Color.white.opacity(0.78)
+                }
             }
-            return scheme == .dark
-                ? Color(red: 0.220, green: 0.620, blue: 0.480).opacity(0.11)
-                : Color.white.opacity(0.95)
+            switch (scheme, glassStyle) {
+            case (.dark, .clear): return Color(red: 0.220, green: 0.620, blue: 0.480).opacity(0.12)
+            case (.dark, .regular): return Color(red: 0.220, green: 0.620, blue: 0.480).opacity(0.15)
+            case (.dark, .tinted): return Color(red: 0.220, green: 0.620, blue: 0.480).opacity(0.18)
+            case (.light, .clear): return Color.white.opacity(0.58)
+            case (.light, .regular): return Color.white.opacity(0.80)
+            case (.light, .tinted): return Color.white.opacity(0.93)
+            @unknown default: return Color.white.opacity(0.80)
+            }
         }
-        return scheme == .dark
-            ? Color.white.opacity(0.072)
-            : Color.white.opacity(0.86)
+        switch (scheme, glassStyle) {
+        case (.dark, .clear): return Color.white.opacity(0.065)
+        case (.dark, .regular): return Color.white.opacity(0.090)
+        case (.dark, .tinted): return Color.white.opacity(0.115)
+        case (.light, .clear): return Color.white.opacity(0.46)
+        case (.light, .regular): return Color.white.opacity(0.68)
+        case (.light, .tinted): return Color.white.opacity(0.86)
+        @unknown default: return Color.white.opacity(0.68)
+        }
     }
 
     static func cardBorder(for scheme: ColorScheme, highlighted: Bool, hasLowQuota: Bool = false) -> Color {
@@ -103,20 +296,43 @@ enum LiquidPalette {
             : Color.black.opacity(0.055)
     }
 
-    static func wellFill(for scheme: ColorScheme, isLow: Bool, isCached: Bool = false) -> Color {
+    static func wellFill(
+        for scheme: ColorScheme,
+        glassStyle: LiquidGlassStyle = .regular,
+        isLow: Bool,
+        isCached: Bool = false
+    ) -> Color {
         if isLow {
-            return scheme == .dark
-                ? Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.13)
-                : Color(red: 0.965, green: 0.925, blue: 0.918) // #F6ECEA
+            switch (scheme, glassStyle) {
+            case (.dark, .clear): return Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.10)
+            case (.dark, .regular): return Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.13)
+            case (.dark, .tinted): return Color(red: 0.950, green: 0.340, blue: 0.280).opacity(0.17)
+            case (.light, .clear): return Color(red: 0.920, green: 0.380, blue: 0.320).opacity(0.09)
+            case (.light, .regular): return Color(red: 0.920, green: 0.420, blue: 0.360).opacity(0.13)
+            case (.light, .tinted): return Color(red: 0.965, green: 0.925, blue: 0.918).opacity(0.84)
+            @unknown default: return Color.red.opacity(0.12)
+            }
         }
         if isCached {
-            return scheme == .dark
-                ? Color.white.opacity(0.044)
-                : Color(red: 0.937, green: 0.949, blue: 0.957) // #EFF2F4
+            switch (scheme, glassStyle) {
+            case (.dark, .clear): return Color.white.opacity(0.032)
+            case (.dark, .regular): return Color.white.opacity(0.046)
+            case (.dark, .tinted): return Color.white.opacity(0.065)
+            case (.light, .clear): return Color.black.opacity(0.032)
+            case (.light, .regular): return Color.black.opacity(0.048)
+            case (.light, .tinted): return Color(red: 0.937, green: 0.949, blue: 0.957).opacity(0.82)
+            @unknown default: return Color.primary.opacity(0.05)
+            }
         }
-        return scheme == .dark
-            ? Color.white.opacity(0.058)
-            : Color(red: 0.914, green: 0.933, blue: 0.949) // #E9EEF2
+        switch (scheme, glassStyle) {
+        case (.dark, .clear): return Color.white.opacity(0.042)
+        case (.dark, .regular): return Color.white.opacity(0.062)
+        case (.dark, .tinted): return Color.white.opacity(0.085)
+        case (.light, .clear): return Color.black.opacity(0.038)
+        case (.light, .regular): return Color.black.opacity(0.056)
+        case (.light, .tinted): return Color(red: 0.900, green: 0.925, blue: 0.945).opacity(0.78)
+        @unknown default: return Color.primary.opacity(0.06)
+        }
     }
 
     static func dashedCachedBorder(for scheme: ColorScheme) -> Color {
@@ -215,24 +431,10 @@ struct LiquidFullWidthCard: View {
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .fill(LiquidPalette.cardFill(for: colorScheme, highlighted: isHighlighted, hasLowQuota: hasLowQuota))
-                    .shadow(
-                        color: isHighlighted
-                            ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-                            : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
-                        radius: isHighlighted ? 6 : 2,
-                        x: 0,
-                        y: isHighlighted ? 2 : 1
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(
-                        LiquidPalette.cardBorder(for: colorScheme, highlighted: isHighlighted, hasLowQuota: hasLowQuota),
-                        lineWidth: isHighlighted ? 0.9 : 0.5
-                    )
+            .liquidGlassCard(
+                cornerRadius: 17,
+                highlighted: isHighlighted,
+                hasLowQuota: hasLowQuota
             )
             .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         }
@@ -447,24 +649,10 @@ struct LiquidCompactDualCard: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .fill(LiquidPalette.cardFill(for: colorScheme, highlighted: isHighlighted, hasLowQuota: hasLowQuota))
-                .shadow(
-                    color: isHighlighted
-                        ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-                        : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
-                    radius: isHighlighted ? 6 : 2,
-                    x: 0,
-                    y: isHighlighted ? 2 : 1
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .strokeBorder(
-                    LiquidPalette.cardBorder(for: colorScheme, highlighted: isHighlighted, hasLowQuota: hasLowQuota),
-                    lineWidth: isHighlighted ? 0.9 : 0.5
-                )
+        .liquidGlassCard(
+            cornerRadius: 17,
+            highlighted: isHighlighted,
+            hasLowQuota: hasLowQuota
         )
         .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
     }
@@ -575,33 +763,12 @@ struct LiquidFluidBrickCard: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .fill(LiquidPalette.cardFill(for: colorScheme, highlighted: isHighlighted, hasLowQuota: isLow))
-                .shadow(
-                    color: isHighlighted
-                        ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-                        : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
-                    radius: isHighlighted ? 6 : 2,
-                    x: 0,
-                    y: isHighlighted ? 2 : 1
-                )
+        .liquidGlassCard(
+            cornerRadius: 17,
+            highlighted: isHighlighted,
+            hasLowQuota: isLow,
+            isDimmed: isDimmed
         )
-        .overlay {
-            if isDimmed {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(
-                        LiquidPalette.dashedCachedBorder(for: colorScheme),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
-            } else {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(
-                        LiquidPalette.cardBorder(for: colorScheme, highlighted: isHighlighted, hasLowQuota: isLow),
-                        lineWidth: isHighlighted ? 0.9 : 0.5
-                    )
-            }
-        }
         .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .help(tooltip)
     }
@@ -692,30 +859,13 @@ private struct LiquidFullWidthSingleBrick: View {
                 cornerRadius: 17,
                 pace: row.weeklyPace(now: now)
             )
-            .shadow(
-                color: isHighlighted
-                    ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.055))
-                    : (colorScheme == .dark ? .clear : Color.black.opacity(0.03)),
-                radius: isHighlighted ? 6 : 2,
-                x: 0,
-                y: isHighlighted ? 2 : 1
-            )
         }
-        .overlay {
-            if isDimmed {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(
-                        LiquidPalette.dashedCachedBorder(for: colorScheme),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
-            } else {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(
-                        LiquidPalette.cardBorder(for: colorScheme, highlighted: isHighlighted, hasLowQuota: isLow),
-                        lineWidth: isHighlighted ? 0.9 : 0.5
-                    )
-            }
-        }
+        .liquidGlassCard(
+            cornerRadius: 17,
+            highlighted: isHighlighted,
+            hasLowQuota: isLow,
+            isDimmed: isDimmed
+        )
         .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .help(tooltip)
     }
@@ -1041,49 +1191,67 @@ private struct LiquidDualTileTank: View {
         let countdown = row.countdownText(now: now)
         let tooltip = row.resetTooltip(now: now)
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : .sage)
+        let numeralColor = tone.numeralColor(for: colorScheme)
+        let pace = row.weeklyPace(now: now)
+        let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
+        let alignPercentLeading = !isDimmed && fraction > 0.005 && (pace?.expectedFraction ?? 0) > 0.55
 
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(LiquidPalette.primaryInk(for: colorScheme))
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
-                .truncationMode(.tail)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isLow ? numeralColor : LiquidPalette.secondaryInk(for: colorScheme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Spacer(minLength: 4)
+
+                if !countdown.isEmpty {
+                    Text(countdown)
+                        .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                        .foregroundStyle(isLow ? numeralColor.opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 2)
+
+            HStack(spacing: 6) {
+                if let exhaustedReset {
+                    Text(exhaustedReset)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: true))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                } else if !alignPercentLeading {
+                    Spacer(minLength: 0)
+                }
+
                 LiquidPercentText(
                     percent: pct,
                     numberSize: 20,
                     percentSize: 10.5,
-                    color: tone.numeralColor(for: colorScheme)
+                    color: numeralColor
                 )
 
-                Spacer(minLength: 2)
-
-                let trailingNote = (isDimmed ? nil : row.exhaustedResetText(now: now)) ?? (countdown.isEmpty ? nil : countdown)
-                if let trailingNote {
-                    Text(trailingNote)
-                        .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                        .foregroundStyle(LiquidPalette.subtleCaptionOnLiquid(for: colorScheme, isLow: isLow))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                if alignPercentLeading {
+                    Spacer(minLength: 0)
                 }
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 58)
-        .background {
-            LiquidSurfaceBackground(
-                fraction: fraction,
-                tone: tone,
-                isLow: isLow,
-                isCached: isDimmed,
-                axis: .horizontal,
-                cornerRadius: 13,
-                pace: row.weeklyPace(now: now)
-            )
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 43)
+            .background {
+                LiquidSurfaceBackground(
+                    fraction: fraction,
+                    tone: tone,
+                    isLow: isLow,
+                    isCached: isDimmed,
+                    axis: .horizontal,
+                    cornerRadius: 12,
+                    pace: pace
+                )
+            }
         }
         .help(tooltip)
     }
@@ -1106,14 +1274,21 @@ private struct LiquidSurfaceBackground: View {
     var pace: QuotaPace? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.liquidGlassStyle) private var glassStyle
 
     var body: some View {
         let clamped = max(0, min(1, fraction))
-        let colors = tone.gradientColors(for: colorScheme)
+        let colors = tone.gradientColors(for: colorScheme, glassStyle: glassStyle)
+        let meniscus = tone.meniscusColor(for: colorScheme)
 
         GeometryReader { geo in
             ZStack(alignment: axis == .vertical ? .bottom : .leading) {
-                LiquidPalette.wellFill(for: colorScheme, isLow: isLow, isCached: isCached)
+                LiquidPalette.wellFill(
+                    for: colorScheme,
+                    glassStyle: glassStyle,
+                    isLow: isLow,
+                    isCached: isCached
+                )
 
                 if clamped > 0.005 || isLow {
                     if axis == .vertical {
@@ -1125,6 +1300,13 @@ private struct LiquidSurfaceBackground: View {
                             startPoint: .top,
                             endPoint: .bottom
                         )
+                        .overlay(alignment: .top) {
+                            if clamped > 0.04 && clamped < 0.98 {
+                                Rectangle()
+                                    .fill(meniscus)
+                                    .frame(height: 1)
+                            }
+                        }
                         .frame(width: geo.size.width, height: fillHeight)
                     } else {
                         let fillWidth = clamped <= 0.005
@@ -1135,6 +1317,13 @@ private struct LiquidSurfaceBackground: View {
                             startPoint: .leading,
                             endPoint: .trailing
                         )
+                        .overlay(alignment: .trailing) {
+                            if clamped > 0.04 && clamped < 0.98 {
+                                Rectangle()
+                                    .fill(meniscus)
+                                    .frame(width: 1)
+                            }
+                        }
                         .frame(width: fillWidth, height: geo.size.height)
                     }
                 }
@@ -1174,6 +1363,13 @@ private struct LiquidSurfaceBackground: View {
             .animation(.spring(response: 0.48, dampingFraction: 0.82), value: clamped)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.42),
+                    lineWidth: 0.5
+                )
+        )
     }
 }
 
@@ -1233,12 +1429,6 @@ private struct LiquidPaceTickLine: View {
             return tone.numeralColor(for: colorScheme)
                 .opacity(colorScheme == .dark ? 0.94 : 0.84)
         }()
-        let chipBackground = colorScheme == .dark
-            ? Color.black.opacity(0.48)
-            : Color.white.opacity(0.82)
-        let chipBorder = colorScheme == .dark
-            ? Color.white.opacity(0.14)
-            : Color.clear
 
         if isVerticalCard {
             let yOffset = containerSize.height * expectedFraction
@@ -1264,14 +1454,7 @@ private struct LiquidPaceTickLine: View {
                     .lineLimit(1)
                     .padding(.horizontal, 3.5)
                     .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(chipBackground)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(chipBorder, lineWidth: 0.5)
-                            )
-                    )
+                    .liquidGlassPaceChip(isBurningFast: isBurningFast)
                     .padding(.trailing, 5.5)
                     .offset(y: chipYOffset)
             }
@@ -1280,7 +1463,7 @@ private struct LiquidPaceTickLine: View {
             let xOffset = containerSize.width * expectedFraction
             let placeLeftOfLine = expectedFraction > 0.24
             let chipXOffset = placeLeftOfLine ? max(4, xOffset - 29) : min(containerSize.width - 28, xOffset + 4)
-            let chipYOffset: CGFloat = containerSize.height <= 36 ? max(3, (containerSize.height - 14) / 2) : 5
+            let chipYOffset: CGFloat = containerSize.height <= 44 ? max(3, (containerSize.height - 14) / 2) : 5
 
             ZStack(alignment: .topLeading) {
                 Path { path in
@@ -1301,14 +1484,7 @@ private struct LiquidPaceTickLine: View {
                     .lineLimit(1)
                     .padding(.horizontal, 3.5)
                     .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(chipBackground)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(chipBorder, lineWidth: 0.5)
-                            )
-                    )
+                    .liquidGlassPaceChip(isBurningFast: isBurningFast)
                     .offset(x: chipXOffset, y: chipYOffset)
             }
             .frame(width: containerSize.width, height: containerSize.height, alignment: .leading)

@@ -21,7 +21,22 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private var alertDotView: NSView?
     private var popoverPanel: FloatingPopoverPanel?
     private var hostingView: NSHostingView<MenuBarPopoverView>?
+    private var popoverVisualEffectView: NSVisualEffectView?
+    private var popoverGlassContainerView: NSView?
+    private var popoverGlassEffectView: NSView?
+    private var isUsingNativeGlassBackdrop: Bool?
+    private var idlePopoverReclaimTask: Task<Void, Never>?
+    private var lastStatusDisplayKey: StatusDisplayKey?
+    private var lastStatusToolTip: String?
     private var settingsWindow: NSWindow?
+
+    private struct StatusDisplayKey: Equatable {
+        let hasAlert: Bool
+        let readout: AppState.MenuBarQuotaReadout?
+        let gaugePercentBucket: Int
+        let isRefreshing: Bool
+        let isSpecificUnavailable: Bool
+    }
     private var previousFrontmostApp: NSRunningApplication?
     private var wakeObserver: NSObjectProtocol?
     private var refreshAnimationTimer: Timer?
@@ -41,13 +56,15 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             self?.togglePopoverFromHotKey()
         }
         setupStatusItem()
-        setupPopoverPanel()
         observeStatusItemAppearance()
+        observePopoverBackdropSettings()
         observeHotKeySettings()
         observeSystemWake()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        idlePopoverReclaimTask?.cancel()
+        idlePopoverReclaimTask = nil
         stopRefreshAnimation()
         removeEventMonitors()
         if let wakeObserver {
@@ -112,6 +129,22 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     ) {
         guard let item = statusItem, let button = item.button else { return }
 
+        let isSpecificUnavailable: Bool = {
+            if readout != nil { return false }
+            if case .specific = state.settings.menuBarDisplayMode { return true }
+            return false
+        }()
+        let bucket = gaugeFraction.map { Int((max(0, min(1, $0)) * 100.0).rounded()) } ?? -1
+        let key = StatusDisplayKey(
+            hasAlert: hasAlert,
+            readout: readout,
+            gaugePercentBucket: bucket,
+            isRefreshing: isRefreshing,
+            isSpecificUnavailable: isSpecificUnavailable
+        )
+        guard key != lastStatusDisplayKey else { return }
+        lastStatusDisplayKey = key
+
         if let readout {
             item.length = NSStatusItem.variableLength
             button.imagePosition = .imageLeading
@@ -119,7 +152,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         } else {
             item.length = NSStatusItem.squareLength
             button.imagePosition = .imageOnly
-            if case .specific = state.settings.menuBarDisplayMode {
+            if isSpecificUnavailable {
                 item.length = NSStatusItem.variableLength
                 button.imagePosition = .imageLeading
                 button.title = " —"
@@ -218,6 +251,8 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if let shortcut = hotKeyManager.registeredShortcut {
             text += " (\(shortcut.displayString))"
         }
+        guard text != lastStatusToolTip else { return }
+        lastStatusToolTip = text
         statusItem?.button?.toolTip = text
     }
 
@@ -240,9 +275,55 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     // MARK: - Borderless Rounded Popover Panel
 
+    private static let regularPopoverGlassColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor.clear
+            : NSColor(calibratedWhite: 0.99, alpha: 0.22)
+    }
+
+    private static let tintedPopoverGlassColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.15, alpha: 0.56)
+            : NSColor(calibratedWhite: 0.98, alpha: 0.62)
+    }
+
+    private func ensurePopoverPanel() -> FloatingPopoverPanel {
+        if let existing = popoverPanel {
+            return existing
+        }
+        setupPopoverPanel()
+        return popoverPanel!
+    }
+
+    private func scheduleIdlePopoverReclaim() {
+        idlePopoverReclaimTask?.cancel()
+        idlePopoverReclaimTask = Task { @MainActor [weak self] in
+            // 看板关闭后保留 90 秒供快速再次呼出，之后释放 SwiftUI 视图树与玻璃离屏缓存以降低常驻内存
+            try? await Task.sleep(for: .seconds(90))
+            guard !Task.isCancelled, let self, self.popoverPanel?.isVisible != true else { return }
+            self.teardownPopoverPanel()
+        }
+    }
+
+    private func teardownPopoverPanel() {
+        if #available(macOS 26.0, *), let existingGlass = popoverGlassEffectView as? NSGlassEffectView {
+            existingGlass.contentView = nil
+        }
+        hostingView?.removeFromSuperview()
+        popoverPanel?.contentView = nil
+        popoverPanel?.delegate = nil
+        popoverPanel = nil
+        hostingView = nil
+        popoverVisualEffectView = nil
+        popoverGlassContainerView = nil
+        popoverGlassEffectView = nil
+        isUsingNativeGlassBackdrop = nil
+    }
+
     private func setupPopoverPanel() {
         let width = MenuBarPopoverView.popoverWidth
-        let cornerRadius = MenuBarPopoverView.outerCornerRadius
 
         let panel = FloatingPopoverPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: lastContentHeight),
@@ -259,17 +340,6 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         panel.hidesOnDeactivate = false
         panel.delegate = self
 
-        let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: lastContentHeight))
-        effectView.material = .popover
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cornerRadius)
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = cornerRadius
-        effectView.layer?.cornerCurve = .circular
-        effectView.layer?.masksToBounds = true
-        effectView.autoresizingMask = [.width, .height]
-
         let rootView = MenuBarPopoverView(
             state: state,
             onOpenSettings: { [weak self] in
@@ -282,17 +352,133 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let hosting = NSHostingView(rootView: rootView)
         hosting.translatesAutoresizingMaskIntoConstraints = false
 
-        effectView.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: effectView.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: effectView.bottomAnchor)
-        ])
-
-        panel.contentView = effectView
         self.popoverPanel = panel
         self.hostingView = hosting
+        syncPopoverBackdrop(
+            layoutStyle: state.settings.dashboardLayoutStyle,
+            glassStyle: state.settings.liquidGlassStyle
+        )
+    }
+
+    private func observePopoverBackdropSettings() {
+        let (layoutStyle, glassStyle) = withObservationTracking {
+            (state.settings.dashboardLayoutStyle, state.settings.liquidGlassStyle)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observePopoverBackdropSettings()
+            }
+        }
+        syncPopoverBackdrop(layoutStyle: layoutStyle, glassStyle: glassStyle)
+    }
+
+    private func syncPopoverBackdrop(layoutStyle: DashboardLayoutStyle, glassStyle: LiquidGlassStyle) {
+        guard let panel = popoverPanel, let hosting = hostingView else { return }
+        let width = MenuBarPopoverView.popoverWidth
+        let cornerRadius = MenuBarPopoverView.outerCornerRadius
+        let currentHeight = max(120, panel.frame.height > 1 ? panel.frame.height : lastContentHeight)
+
+        let wantNativeGlass: Bool = {
+            if #available(macOS 26.0, *) {
+                return layoutStyle == .liquid
+            }
+            return false
+        }()
+
+        if isUsingNativeGlassBackdrop != wantNativeGlass {
+            if #available(macOS 26.0, *), let existingGlass = popoverGlassEffectView as? NSGlassEffectView {
+                existingGlass.contentView = nil
+            }
+            hosting.removeFromSuperview()
+
+            if wantNativeGlass, #available(macOS 26.0, *) {
+                let containerView: NSView
+                let glassView: NSGlassEffectView
+                if let existingContainer = popoverGlassContainerView,
+                   let existingGlass = popoverGlassEffectView as? NSGlassEffectView
+                {
+                    containerView = existingContainer
+                    containerView.frame = NSRect(x: 0, y: 0, width: width, height: currentHeight)
+                    glassView = existingGlass
+                    glassView.frame = containerView.bounds
+                } else {
+                    let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: currentHeight))
+                    container.wantsLayer = true
+                    container.layer?.backgroundColor = NSColor.clear.cgColor
+                    container.layer?.cornerRadius = cornerRadius
+                    container.layer?.cornerCurve = .continuous
+                    container.layer?.masksToBounds = true
+                    container.autoresizingMask = [.width, .height]
+
+                    let created = NSGlassEffectView(frame: container.bounds)
+                    created.cornerRadius = cornerRadius
+                    created.autoresizingMask = [.width, .height]
+                    container.addSubview(created)
+
+                    popoverGlassContainerView = container
+                    popoverGlassEffectView = created
+                    containerView = container
+                    glassView = created
+                }
+                glassView.contentView = hosting
+                NSLayoutConstraint.activate([
+                    hosting.leadingAnchor.constraint(equalTo: glassView.leadingAnchor),
+                    hosting.trailingAnchor.constraint(equalTo: glassView.trailingAnchor),
+                    hosting.topAnchor.constraint(equalTo: glassView.topAnchor),
+                    hosting.bottomAnchor.constraint(equalTo: glassView.bottomAnchor)
+                ])
+                panel.contentView = containerView
+                popoverVisualEffectView = nil
+            } else {
+                let effectView: NSVisualEffectView
+                if let existing = popoverVisualEffectView {
+                    effectView = existing
+                    effectView.frame = NSRect(x: 0, y: 0, width: width, height: currentHeight)
+                } else {
+                    let created = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: currentHeight))
+                    created.material = .popover
+                    created.blendingMode = .behindWindow
+                    created.state = .active
+                    created.maskImage = Self.makeRoundedMaskImage(cornerRadius: cornerRadius)
+                    created.wantsLayer = true
+                    created.layer?.cornerRadius = cornerRadius
+                    created.layer?.cornerCurve = .circular
+                    created.layer?.masksToBounds = true
+                    created.autoresizingMask = [.width, .height]
+                    popoverVisualEffectView = created
+                    effectView = created
+                }
+                effectView.addSubview(hosting)
+                NSLayoutConstraint.activate([
+                    hosting.leadingAnchor.constraint(equalTo: effectView.leadingAnchor),
+                    hosting.trailingAnchor.constraint(equalTo: effectView.trailingAnchor),
+                    hosting.topAnchor.constraint(equalTo: effectView.topAnchor),
+                    hosting.bottomAnchor.constraint(equalTo: effectView.bottomAnchor)
+                ])
+                panel.contentView = effectView
+                popoverGlassContainerView = nil
+                popoverGlassEffectView = nil
+            }
+            isUsingNativeGlassBackdrop = wantNativeGlass
+        }
+
+        if wantNativeGlass, #available(macOS 26.0, *),
+           let glassView = popoverGlassEffectView as? NSGlassEffectView
+        {
+            switch glassStyle {
+            case .clear:
+                glassView.style = .clear
+                glassView.tintColor = nil
+            case .regular:
+                glassView.style = .regular
+                glassView.tintColor = Self.regularPopoverGlassColor
+            case .tinted:
+                glassView.style = .regular
+                glassView.tintColor = Self.tintedPopoverGlassColor
+            }
+        }
+        if panel.isVisible {
+            panel.invalidateShadow()
+        }
     }
 
     private static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
@@ -360,6 +546,24 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         styleMenuItem.submenu = styleSubmenu
         menu.addItem(styleMenuItem)
 
+        if state.settings.dashboardLayoutStyle == .liquid {
+            let glassSubmenu = NSMenu(title: "Liquid Glass")
+            for tier in LiquidGlassStyle.allCases {
+                let item = NSMenuItem(
+                    title: tier.label,
+                    action: #selector(selectLiquidGlassStyleFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = tier.rawValue
+                item.state = state.settings.liquidGlassStyle == tier ? .on : .off
+                glassSubmenu.addItem(item)
+            }
+            let glassMenuItem = NSMenuItem(title: "Liquid Glass", action: nil, keyEquivalent: "")
+            glassMenuItem.submenu = glassSubmenu
+            menu.addItem(glassMenuItem)
+        }
+
         let settingsItem = NSMenuItem(
             title: "偏好设置…",
             action: #selector(openSettingsFromMenu),
@@ -395,6 +599,15 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         state.settings.dashboardLayoutStyle = style
     }
 
+    @objc private func selectLiquidGlassStyleFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let tier = LiquidGlassStyle(rawValue: raw)
+        else {
+            return
+        }
+        state.settings.liquidGlassStyle = tier
+    }
+
     @objc private func openSettingsFromMenu() {
         openSettingsWindow()
     }
@@ -404,8 +617,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     @objc private func togglePopover(_ sender: Any?) {
-        guard let panel = popoverPanel else { return }
-        if panel.isVisible {
+        if popoverPanel?.isVisible == true {
             closePopover(restorePreviousApp: false)
         } else if Date().timeIntervalSince(lastClosedAt) > 0.15 {
             showPopover(fromHotKey: false)
@@ -413,8 +625,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func togglePopoverFromHotKey() {
-        guard let panel = popoverPanel else { return }
-        if panel.isVisible {
+        if popoverPanel?.isVisible == true {
             closePopover(restorePreviousApp: true)
         } else {
             showPopover(fromHotKey: true)
@@ -422,7 +633,9 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     private func showPopover(fromHotKey: Bool = false) {
-        guard let panel = popoverPanel else { return }
+        idlePopoverReclaimTask?.cancel()
+        idlePopoverReclaimTask = nil
+        let panel = ensurePopoverPanel()
         openingScreen = nil
         lastOpenedFromHotKey = fromHotKey
 
@@ -464,6 +677,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         popoverPanel?.orderOut(nil)
         removeEventMonitors()
         syncClockActivity()
+        scheduleIdlePopoverReclaim()
 
         if restorePreviousApp,
            settingsWindow?.isVisible != true,
@@ -599,7 +813,10 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     func windowWillClose(_ notification: Notification) {
-        if (notification.object as? NSWindow) === settingsWindow {
+        if let closedWindow = notification.object as? NSWindow, closedWindow === settingsWindow {
+            closedWindow.delegate = nil
+            closedWindow.contentViewController = nil
+            settingsWindow = nil
             Task { @MainActor [weak self] in
                 self?.syncClockActivity()
             }
