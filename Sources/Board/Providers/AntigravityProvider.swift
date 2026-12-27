@@ -224,6 +224,23 @@ struct AntigravityProvider: QuotaProvider {
     // MARK: - Tier 1: Local Antigravity Daemon
 
     private func fetchViaLocalDaemon(now: Date) async -> ProviderCardSnapshot? {
+        let session = LocalLoopbackSession.shared
+
+        // 优先复用上次连通的本地端口，避免每次定时刷新重复扫描 daemon 目录与解析 hub_*.json
+        if let cached = await AntigravityEndpointCache.shared.get() {
+            let alive = cached.pid.map { kill($0, 0) == 0 || errno != ESRCH } ?? true
+            if alive, let snapshot = await queryDaemonEndpoint(
+                session: session,
+                scheme: cached.scheme,
+                port: cached.port,
+                csrfToken: cached.csrfToken,
+                now: now
+            ) {
+                return snapshot
+            }
+            await AntigravityEndpointCache.shared.clear()
+        }
+
         let daemonDir = URL(fileURLWithPath: "\(NSHomeDirectory())/.gemini/antigravity/daemon", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: daemonDir,
@@ -241,17 +258,17 @@ struct AntigravityProvider: QuotaProvider {
                 return d1 > d2
             }
 
-        let session = LocalLoopbackSession.shared
-
+        let hubDecoder = JSONDecoder()
         let deadline = Date().addingTimeInterval(6)
         for file in hubFiles {
             guard Date() < deadline else { break }
             guard let data = try? Data(contentsOf: file),
-                  let hub = try? JSONDecoder().decode(AntigravityHubFile.self, from: data)
+                  let hub = try? hubDecoder.decode(AntigravityHubFile.self, from: data)
             else {
                 continue
             }
-            if let pid = hub.pid, pid > 0, let processID = pid_t(exactly: pid), kill(processID, 0) != 0, errno == ESRCH {
+            let pid = hub.pid.flatMap { $0 > 0 ? pid_t(exactly: $0) : nil }
+            if let pid, kill(pid, 0) != 0, errno == ESRCH {
                 continue
             }
 
@@ -262,42 +279,65 @@ struct AntigravityProvider: QuotaProvider {
 
             for (scheme, port) in endpoints where (1...65535).contains(port) {
                 guard Date() < deadline else { break }
-                async let statusTask = postDaemonRPC(
+                if let snapshot = await queryDaemonEndpoint(
                     session: session,
                     scheme: scheme,
                     port: port,
-                    path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-                    csrfToken: hub.csrfToken
-                )
-                async let summaryTask = postDaemonRPC(
-                    session: session,
-                    scheme: scheme,
-                    port: port,
-                    path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-                    csrfToken: hub.csrfToken
-                )
-                let (statusData, summaryData) = await (statusTask, summaryTask)
-
-                let planTier = statusData.flatMap(parsePlanTierFromUserStatus)
-
-                if let summaryData,
-                   let parsed = parseQuotaSummaryJSON(
-                       summaryData,
-                       fallbackPlanTier: planTier,
-                       sourceLabel: "Antigravity 桌面端",
-                       now: now
-                   )
-                {
-                    return parsed
-                }
-
-                if let statusData,
-                   let parsed = parseUserStatusJSON(statusData, sourceLabel: "Antigravity 模型", now: now)
-                {
-                    return parsed
+                    csrfToken: hub.csrfToken,
+                    now: now
+                ) {
+                    await AntigravityEndpointCache.shared.set(
+                        AntigravityCachedEndpoint(pid: pid, scheme: scheme, port: port, csrfToken: hub.csrfToken)
+                    )
+                    return snapshot
                 }
             }
         }
+        return nil
+    }
+
+    private func queryDaemonEndpoint(
+        session: URLSession,
+        scheme: String,
+        port: Int,
+        csrfToken: String?,
+        now: Date
+    ) async -> ProviderCardSnapshot? {
+        async let statusTask = postDaemonRPC(
+            session: session,
+            scheme: scheme,
+            port: port,
+            path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+            csrfToken: csrfToken
+        )
+        async let summaryTask = postDaemonRPC(
+            session: session,
+            scheme: scheme,
+            port: port,
+            path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            csrfToken: csrfToken
+        )
+        let (statusData, summaryData) = await (statusTask, summaryTask)
+
+        let planTier = statusData.flatMap(parsePlanTierFromUserStatus)
+
+        if let summaryData,
+           let parsed = parseQuotaSummaryJSON(
+               summaryData,
+               fallbackPlanTier: planTier,
+               sourceLabel: "Antigravity 桌面端",
+               now: now
+           )
+        {
+            return parsed
+        }
+
+        if let statusData,
+           let parsed = parseUserStatusJSON(statusData, sourceLabel: "Antigravity 模型", now: now)
+        {
+            return parsed
+        }
+
         return nil
     }
 
@@ -526,6 +566,22 @@ struct AntigravityProvider: QuotaProvider {
         }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+private struct AntigravityCachedEndpoint: Sendable {
+    let pid: pid_t?
+    let scheme: String
+    let port: Int
+    let csrfToken: String?
+}
+
+private actor AntigravityEndpointCache {
+    static let shared = AntigravityEndpointCache()
+    private var endpoint: AntigravityCachedEndpoint?
+
+    func get() -> AntigravityCachedEndpoint? { endpoint }
+    func set(_ value: AntigravityCachedEndpoint) { endpoint = value }
+    func clear() { endpoint = nil }
 }
 
 private final class LocalLoopbackSession: NSObject, URLSessionDelegate, Sendable {

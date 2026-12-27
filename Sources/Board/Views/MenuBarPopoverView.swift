@@ -33,7 +33,12 @@ struct MenuBarPopoverView: View {
     }
 
     private var outerBorderColor: Color {
-        colorScheme == .dark
+        if usesNativeGlassPopoverBorder {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.14)
+                : Color.black.opacity(0.11)
+        }
+        return colorScheme == .dark
             ? Color.white.opacity(0.14)
             : Color.black.opacity(0.08)
     }
@@ -241,11 +246,12 @@ struct MenuBarPopoverView: View {
             )
         )
         .overlay {
-            if !usesNativeGlassPopoverBorder {
-                RoundedRectangle(cornerRadius: Self.outerCornerRadius, style: .circular)
-                    .strokeBorder(outerBorderColor, lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
+            RoundedRectangle(
+                cornerRadius: Self.outerCornerRadius,
+                style: usesNativeGlassPopoverBorder ? .continuous : .circular
+            )
+            .strokeBorder(outerBorderColor, lineWidth: 0.5)
+            .allowsHitTesting(false)
         }
     }
 
@@ -542,7 +548,16 @@ private struct LiquidDockGlassCapsuleModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            content.glassEffect(resolvedGlass, in: .capsule)
+            content
+                .glassEffect(resolvedGlass, in: .capsule)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09),
+                            lineWidth: 0.5
+                        )
+                        .allowsHitTesting(false)
+                )
         } else {
             content
                 .background(

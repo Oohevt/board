@@ -32,11 +32,11 @@ private struct LiquidGlassCardModifier: ViewModifier {
                     )
                     .shadow(
                         color: highlighted
-                            ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.06))
-                            : (colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.035)),
-                        radius: highlighted ? 7 : 3,
+                            ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.075))
+                            : (colorScheme == .dark ? Color.black.opacity(0.14) : Color.black.opacity(0.055)),
+                        radius: highlighted ? 7 : 3.5,
                         x: 0,
-                        y: highlighted ? 2.5 : 1
+                        y: highlighted ? 2.5 : 1.5
                     )
             )
             .overlay {
@@ -54,7 +54,7 @@ private struct LiquidGlassCardModifier: ViewModifier {
                                 highlighted: highlighted,
                                 hasLowQuota: hasLowQuota
                             ),
-                            lineWidth: highlighted ? 0.95 : 0.7
+                            lineWidth: highlighted ? 0.95 : 0.75
                         )
                 } else {
                     shape
@@ -68,18 +68,19 @@ private struct LiquidGlassCardModifier: ViewModifier {
             return LinearGradient(
                 colors: [
                     Color.white.opacity(glassStyle == .clear ? 0.24 : 0.18),
-                    Color.white.opacity(0.06),
-                    Color.white.opacity(0.10)
+                    Color.white.opacity(0.07),
+                    Color.white.opacity(0.11)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
         }
+        // 浅色模式在纯白窗口前需要轻微冷灰发丝描边，避免白卡与白玻璃融成一片
         return LinearGradient(
             colors: [
-                Color.white.opacity(glassStyle == .clear ? 0.82 : 0.92),
-                Color.white.opacity(0.28),
-                Color.black.opacity(0.05)
+                Color.black.opacity(glassStyle == .clear ? 0.10 : 0.08),
+                Color.black.opacity(glassStyle == .clear ? 0.08 : 0.07),
+                Color.black.opacity(glassStyle == .clear ? 0.12 : 0.10)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -273,10 +274,10 @@ enum LiquidPalette {
         case (.dark, .clear): return Color.white.opacity(0.065)
         case (.dark, .regular): return Color.white.opacity(0.090)
         case (.dark, .tinted): return Color.white.opacity(0.115)
-        case (.light, .clear): return Color.white.opacity(0.46)
-        case (.light, .regular): return Color.white.opacity(0.68)
-        case (.light, .tinted): return Color.white.opacity(0.86)
-        @unknown default: return Color.white.opacity(0.68)
+        case (.light, .clear): return Color.white.opacity(0.62)
+        case (.light, .regular): return Color.white.opacity(0.82)
+        case (.light, .tinted): return Color.white.opacity(0.94)
+        @unknown default: return Color.white.opacity(0.82)
         }
     }
 
@@ -495,37 +496,96 @@ struct LiquidFullWidthCard: View {
         }
     }
 
+    @ViewBuilder
     private func multiPoolTanks(sections: [LiquidPoolSection], isDimmed: Bool) -> some View {
-        let hideGroupTitles = providerID == .antigravity
-        return HStack(alignment: .top, spacing: 10) {
-            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                let baseTone: LiquidTone = index == 0 ? .sage : .periwinkle
+        if providerID == .antigravity,
+           let windowGroups = buildAntigravityWindowGroups(from: sections)
+        {
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(windowGroups) { group in
+                    HStack(spacing: 7) {
+                        ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
+                            LiquidVerticalTank(
+                                windowLabel: idx == 0 ? group.windowLabel : nil,
+                                row: entry.row,
+                                healthyTone: entry.tone,
+                                threshold: threshold,
+                                isDimmed: isDimmed,
+                                now: now,
+                                height: 108,
+                                compactLeadingHeader: true
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    let baseTone: LiquidTone = index == 0 ? .sage : .periwinkle
 
-                VStack(alignment: .leading, spacing: 5) {
-                    if !hideGroupTitles {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(section.title)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
                             .lineLimit(1)
                             .padding(.leading, 2)
-                    }
 
-                    HStack(spacing: 8) {
-                        ForEach(section.rows) { row in
-                            LiquidVerticalTank(
-                                windowLabel: row.labelWithinGroup,
-                                row: row,
-                                healthyTone: baseTone,
-                                threshold: threshold,
-                                isDimmed: isDimmed,
-                                now: now,
-                                height: 108
-                            )
+                        HStack(spacing: 8) {
+                            ForEach(section.rows) { row in
+                                LiquidVerticalTank(
+                                    windowLabel: row.labelWithinGroup,
+                                    row: row,
+                                    healthyTone: baseTone,
+                                    threshold: threshold,
+                                    isDimmed: isDimmed,
+                                    now: now,
+                                    height: 108
+                                )
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    private struct WindowGroupEntry: Identifiable {
+        let id: String
+        let row: QuotaRow
+        let tone: LiquidTone
+    }
+
+    private struct WindowGroup: Identifiable {
+        let id: String
+        let windowLabel: String
+        let entries: [WindowGroupEntry]
+    }
+
+    /// 将 Antigravity 两个池子按周期窗口重组：左侧共用 `5h`（绿+紫），右侧共用 `7d`（绿+紫），各自保留独立倒计时。
+    private func buildAntigravityWindowGroups(from sections: [LiquidPoolSection]) -> [WindowGroup]? {
+        guard sections.count == 2 else { return nil }
+        var order: [String] = []
+        var grouped: [String: [WindowGroupEntry]] = [:]
+
+        for (index, section) in sections.enumerated() {
+            let tone: LiquidTone = index == 0 ? .sage : .periwinkle
+            for row in section.rows {
+                let win = row.labelWithinGroup
+                let key = win.lowercased()
+                if grouped[key] == nil {
+                    order.append(key)
+                    grouped[key] = []
+                }
+                grouped[key]?.append(WindowGroupEntry(id: row.id, row: row, tone: tone))
+            }
+        }
+        guard order.count == 2 else { return nil }
+        return order.compactMap { key in
+            guard let entries = grouped[key], let first = entries.first else { return nil }
+            return WindowGroup(id: key, windowLabel: first.row.labelWithinGroup, entries: entries)
         }
     }
 
@@ -723,8 +783,10 @@ struct LiquidFluidBrickCard: View {
 
                     let pace = row.weeklyPace(now: now)
                     let verticalNudge = LiquidPaceLayout.verticalNumeralNudge(for: pace, isDimmed: isDimmed, fraction: fraction)
+                    let horizontalAlignment = LiquidPaceLayout.horizontalBrickAlignment(for: pace, isDimmed: isDimmed, fraction: fraction)
+                    let horizontalVerticalNudge = LiquidPaceLayout.horizontalBrickVerticalNudge(for: pace, isDimmed: isDimmed, fraction: fraction)
                     let exhaustedReset = isDimmed ? nil : row.exhaustedResetText(now: now)
-                    ZStack {
+                    ZStack(alignment: axis == .vertical ? .center : horizontalAlignment) {
                         LiquidSurfaceBackground(
                             fraction: fraction,
                             tone: tone,
@@ -751,7 +813,8 @@ struct LiquidFluidBrickCard: View {
                                     .padding(.horizontal, 6)
                             }
                         }
-                        .offset(y: axis == .vertical ? verticalNudge : 0)
+                        .padding(.horizontal, axis == .horizontal && horizontalAlignment != .center ? 10 : 0)
+                        .offset(y: axis == .vertical ? verticalNudge : horizontalVerticalNudge)
                     }
                     .frame(maxWidth: .infinity, minHeight: max(68, minHeight - 48), maxHeight: .infinity)
                 }
@@ -902,13 +965,14 @@ private struct LiquidFullWidthSingleBrick: View {
 // MARK: - Vertical & Horizontal Fluid Tanks (Zero Capsule Clutter)
 
 private struct LiquidVerticalTank: View {
-    let windowLabel: String
+    let windowLabel: String?
     let row: QuotaRow
     let healthyTone: LiquidTone
     let threshold: Double
     let isDimmed: Bool
     let now: Date
     var height: CGFloat = 108
+    var compactLeadingHeader: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -916,31 +980,63 @@ private struct LiquidVerticalTank: View {
         let isLow = !isDimmed && row.isCurrent(at: now) && row.remainingPercent < threshold
         let fraction = row.remainingPercent / 100.0
         let pct = Int(row.remainingPercent.rounded())
-        let countdown = row.countdownText(now: now)
-        let tooltip = row.resetTooltip(now: now)
+        let rawCountdown = row.countdownText(now: now)
+        // 满额 100% 且倒计时文字恰好与当前窗口标签相同（如 "5h" 对 "5h"）时省略重复显示
+        let countdown: String = {
+            if pct >= 100,
+               !rawCountdown.isEmpty,
+               rawCountdown.caseInsensitiveCompare(row.labelWithinGroup) == .orderedSame
+            {
+                return ""
+            }
+            return rawCountdown
+        }()
+        let baseTooltip = row.resetTooltip(now: now)
+        let tooltip = baseTooltip.isEmpty ? row.label : "\(row.label) · \(baseTooltip)"
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : healthyTone)
+        let countdownColor = isLow
+            ? tone.numeralColor(for: colorScheme).opacity(colorScheme == .dark ? 0.84 : 0.76)
+            : LiquidPalette.tertiaryInk(for: colorScheme).opacity(colorScheme == .dark ? 1.0 : 0.85)
 
         VStack(spacing: 4) {
             HStack(spacing: 3) {
-                Text(windowLabel)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
-                    .lineLimit(1)
-
-                Spacer(minLength: 2)
-
-                if !countdown.isEmpty {
-                    Text(countdown)
-                        .font(.system(size: 9, weight: .regular).monospacedDigit())
-                        .foregroundStyle(
-                            isLow
-                                ? tone.numeralColor(for: colorScheme).opacity(colorScheme == .dark ? 0.84 : 0.76)
-                                : LiquidPalette.tertiaryInk(for: colorScheme).opacity(colorScheme == .dark ? 1.0 : 0.82)
-                        )
+                if let windowLabel, !windowLabel.isEmpty {
+                    Text(windowLabel)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+
+                    if compactLeadingHeader {
+                        if !countdown.isEmpty {
+                            Text("· \(countdown)")
+                                .font(.system(size: 9, weight: .regular).monospacedDigit())
+                                .foregroundStyle(countdownColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                        }
+                        Spacer(minLength: 0)
+                    } else {
+                        Spacer(minLength: 2)
+                        if !countdown.isEmpty {
+                            Text(countdown)
+                                .font(.system(size: 9, weight: .regular).monospacedDigit())
+                                .foregroundStyle(countdownColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                    }
+                } else {
+                    Spacer(minLength: 0)
+                    if !countdown.isEmpty {
+                        Text(countdown)
+                            .font(.system(size: 9, weight: .regular).monospacedDigit())
+                            .foregroundStyle(countdownColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
                 }
             }
+            .frame(height: 12)
             .padding(.horizontal, 3)
 
             let pace = row.weeklyPace(now: now)
@@ -1499,6 +1595,20 @@ private enum LiquidPaceLayout {
         let expected = pace.expectedFraction
         guard expected >= 0.36, expected <= 0.64 else { return 0 }
         return expected > 0.50 ? 18 : -18
+    }
+
+    /// 横向液态砖（如 Grok Bot）有消耗线时，将居中大数字自动贴向远离虚线的一侧，避免虚线穿过数字。
+    static func horizontalBrickAlignment(for pace: QuotaPace?, isDimmed: Bool, fraction: Double) -> Alignment {
+        guard !isDimmed, fraction > 0.005, let pace, pace.expectedFraction > 0.01 else { return .center }
+        return pace.expectedFraction > 0.50 ? .leading : .trailing
+    }
+
+    /// 横向液态砖角标贴近顶部且落在中段时，将数字轻推 5pt 避开角标下缘。
+    static func horizontalBrickVerticalNudge(for pace: QuotaPace?, isDimmed: Bool, fraction: Double) -> CGFloat {
+        guard !isDimmed, fraction > 0.005, let pace else { return 0 }
+        let expected = pace.expectedFraction
+        guard expected >= 0.24, expected <= 0.72 else { return 0 }
+        return 5
     }
 }
 

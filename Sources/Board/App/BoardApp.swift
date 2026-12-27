@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 import SwiftUI
 
@@ -279,14 +280,14 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         return isDark
             ? NSColor.clear
-            : NSColor(calibratedWhite: 0.99, alpha: 0.22)
+            : NSColor(calibratedRed: 0.88, green: 0.90, blue: 0.94, alpha: 0.30)
     }
 
     private static let tintedPopoverGlassColor = NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         return isDark
             ? NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.15, alpha: 0.56)
-            : NSColor(calibratedWhite: 0.98, alpha: 0.62)
+            : NSColor(calibratedRed: 0.87, green: 0.895, blue: 0.93, alpha: 0.54)
     }
 
     private func ensurePopoverPanel() -> FloatingPopoverPanel {
@@ -313,6 +314,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         hostingView?.removeFromSuperview()
         popoverPanel?.contentView = nil
+        popoverPanel?.onCancel = nil
         popoverPanel?.delegate = nil
         popoverPanel = nil
         hostingView = nil
@@ -320,6 +322,14 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         popoverGlassContainerView = nil
         popoverGlassEffectView = nil
         isUsingNativeGlassBackdrop = nil
+        reclaimFreedMemory()
+    }
+
+    private func reclaimFreedMemory() {
+        Task { @MainActor in
+            // 等当前 RunLoop 周期释放完窗口与视图树后，通知 libmalloc 归还空闲页
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     private func setupPopoverPanel() {
@@ -339,6 +349,10 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         panel.isMovableByWindowBackground = false
         panel.hidesOnDeactivate = false
         panel.delegate = self
+        panel.onCancel = { [weak self] in
+            guard let self else { return }
+            self.closePopover(restorePreviousApp: self.lastOpenedFromHotKey)
+        }
 
         let rootView = MenuBarPopoverView(
             state: state,
@@ -817,6 +831,7 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             closedWindow.delegate = nil
             closedWindow.contentViewController = nil
             settingsWindow = nil
+            reclaimFreedMemory()
             Task { @MainActor [weak self] in
                 self?.syncClockActivity()
             }
@@ -859,10 +874,16 @@ final class BoardAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
 }
 
 private final class FloatingPopoverPanel: NSPanel {
+    var onCancel: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {
-        orderOut(nil)
+        if let onCancel {
+            onCancel()
+        } else {
+            orderOut(nil)
+        }
     }
 }

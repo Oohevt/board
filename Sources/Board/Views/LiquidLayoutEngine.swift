@@ -218,7 +218,7 @@ enum LiquidLayoutEngine {
         guard let snap = snapshots[id] else { return 72 }
         let extraH = CGFloat(snap.extraMetrics.count) * 18
         if LiquidPoolSection.extract(from: snap.rows) != nil {
-            return 172 + extraH
+            return 158 + extraH
         }
         if snap.rows.count == 2 {
             let hasSlim = snap.rows.contains(where: \.isSlimStrip)

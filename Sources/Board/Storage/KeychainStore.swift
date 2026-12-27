@@ -1,15 +1,20 @@
 import Foundation
+import os
 import Security
 
 enum KeychainStore {
     private static let service = "com.board.quota.credentials"
+    private static let cache = OSAllocatedUnfairLock<[Account: String?]>(initialState: [:])
 
-    enum Account: String {
+    enum Account: String, Hashable, Sendable {
         case cursorManualCookie = "cursor_manual_cookie"
         case openaiAdminKey = "openai_admin_key"
     }
 
     static func read(_ account: Account) -> String? {
+        if let cached = cache.withLock({ $0[account] }) {
+            return cached
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -19,11 +24,17 @@ enum KeychainStore {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+        let value: String?
+        if status == errSecSuccess, let data = result as? Data {
+            let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            value = (text?.isEmpty == false) ? text : nil
+        } else {
+            value = nil
         }
-        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (text?.isEmpty == false) ? text : nil
+        if status == errSecSuccess || status == errSecItemNotFound {
+            cache.withLock { $0[account] = value }
+        }
+        return value
     }
 
     @discardableResult
@@ -45,6 +56,7 @@ enum KeychainStore {
         ]
         let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
+            cache.withLock { $0[account] = trimmed }
             return true
         }
 
@@ -52,7 +64,11 @@ enum KeychainStore {
         var insertQuery = baseQuery
         insertQuery[kSecValueData as String] = data
         insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(insertQuery as CFDictionary, nil) == errSecSuccess
+        let ok = SecItemAdd(insertQuery as CFDictionary, nil) == errSecSuccess
+        if ok {
+            cache.withLock { $0[account] = trimmed }
+        }
+        return ok
     }
 
     @discardableResult
@@ -63,7 +79,11 @@ enum KeychainStore {
             kSecAttrAccount as String: account.rawValue
         ]
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        let ok = status == errSecSuccess || status == errSecItemNotFound
+        if ok {
+            cache.withLock { $0[account] = .some(nil) }
+        }
+        return ok
     }
 
     static func readExternalPassword(service: String, account: String) -> String? {
