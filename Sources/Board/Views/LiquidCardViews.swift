@@ -380,6 +380,18 @@ enum LiquidPalette {
             ? Color.white.opacity(0.64)
             : Color(red: 0.086, green: 0.106, blue: 0.125).opacity(0.60)
     }
+
+    static func countdownInk(for scheme: ColorScheme, isLow: Bool, lowColor: Color) -> Color {
+        isLow
+            ? lowColor.opacity(scheme == .dark ? 0.86 : 0.80)
+            : tertiaryInk(for: scheme)
+    }
+}
+
+/// 统一全看板的窗口标签与倒计时排版，避免各卡片字号、字重与基线不一致。
+private enum LiquidMetaTypography {
+    static let labelFont: Font = .system(size: 10, weight: .semibold)
+    static let countdownFont: Font = .system(size: 10, weight: .regular).monospacedDigit()
 }
 
 // MARK: - Full-Width Bento Card (4-Tank Multi-Pool / Full Dual / Sleek Single Bar / Fallback / Empty)
@@ -410,12 +422,11 @@ struct LiquidFullWidthCard: View {
             )
         } else {
             let hasLowQuota = snapshot?.hasLowQuota(threshold: threshold) == true
-            let singlePrimaryMeta: String? = {
+            let singlePrimaryMeta: (label: String, countdown: String)? = {
                 guard let snapshot else { return nil }
                 let primaryRows = snapshot.rows.filter { !$0.isSlimStrip }
                 guard primaryRows.count == 1, let single = primaryRows.first else { return nil }
-                let countdown = single.countdownText(now: now)
-                return countdown.isEmpty ? single.label : "\(single.label) · \(countdown)"
+                return (single.label, single.countdownText(now: now))
             }()
             VStack(alignment: .leading, spacing: 0) {
                 LiquidCardHeader(
@@ -424,7 +435,8 @@ struct LiquidFullWidthCard: View {
                     threshold: threshold,
                     now: now,
                     compact: false,
-                    trailingMeta: singlePrimaryMeta
+                    trailingMetaLabel: singlePrimaryMeta?.label,
+                    trailingMetaCountdown: singlePrimaryMeta?.countdown
                 )
                 .padding(.bottom, 7)
 
@@ -763,10 +775,10 @@ struct LiquidFluidBrickCard: View {
 
             if let row {
                 VStack(spacing: 4) {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         if !leftMeta.isEmpty {
                             Text(leftMeta)
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(LiquidMetaTypography.labelFont)
                                 .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.88)
@@ -774,8 +786,8 @@ struct LiquidFluidBrickCard: View {
                         Spacer(minLength: 2)
                         if !countdown.isEmpty {
                             Text(countdown)
-                                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                                .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme).opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
+                                .font(LiquidMetaTypography.countdownFont)
+                                .foregroundStyle(LiquidPalette.countdownInk(for: colorScheme, isLow: isLow, lowColor: tone.numeralColor(for: colorScheme)))
                                 .lineLimit(1)
                         }
                     }
@@ -994,32 +1006,34 @@ private struct LiquidVerticalTank: View {
         let baseTooltip = row.resetTooltip(now: now)
         let tooltip = baseTooltip.isEmpty ? row.label : "\(row.label) · \(baseTooltip)"
         let tone: LiquidTone = isDimmed ? .mist : (isLow ? .coral : healthyTone)
-        let countdownColor = isLow
-            ? tone.numeralColor(for: colorScheme).opacity(colorScheme == .dark ? 0.84 : 0.76)
-            : LiquidPalette.tertiaryInk(for: colorScheme).opacity(colorScheme == .dark ? 1.0 : 0.85)
+        let countdownColor = LiquidPalette.countdownInk(
+            for: colorScheme,
+            isLow: isLow,
+            lowColor: tone.numeralColor(for: colorScheme)
+        )
 
         VStack(spacing: 4) {
-            HStack(spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 if let windowLabel, !windowLabel.isEmpty {
                     Text(windowLabel)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LiquidMetaTypography.labelFont)
                         .foregroundStyle(isLow ? tone.numeralColor(for: colorScheme) : LiquidPalette.secondaryInk(for: colorScheme))
                         .lineLimit(1)
 
                     if compactLeadingHeader {
                         if !countdown.isEmpty {
                             Text("· \(countdown)")
-                                .font(.system(size: 9, weight: .regular).monospacedDigit())
+                                .font(LiquidMetaTypography.countdownFont)
                                 .foregroundStyle(countdownColor)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.82)
+                                .minimumScaleFactor(0.85)
                         }
                         Spacer(minLength: 0)
                     } else {
                         Spacer(minLength: 2)
                         if !countdown.isEmpty {
                             Text(countdown)
-                                .font(.system(size: 9, weight: .regular).monospacedDigit())
+                                .font(LiquidMetaTypography.countdownFont)
                                 .foregroundStyle(countdownColor)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
@@ -1029,15 +1043,15 @@ private struct LiquidVerticalTank: View {
                     Spacer(minLength: 0)
                     if !countdown.isEmpty {
                         Text(countdown)
-                            .font(.system(size: 9, weight: .regular).monospacedDigit())
+                            .font(LiquidMetaTypography.countdownFont)
                             .foregroundStyle(countdownColor)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
                 }
             }
-            .frame(height: 12)
-            .padding(.horizontal, 3)
+            .frame(height: 13)
+            .padding(.horizontal, 2)
 
             let pace = row.weeklyPace(now: now)
             let verticalNudge = LiquidPaceLayout.verticalNumeralNudge(for: pace, isDimmed: isDimmed, fraction: fraction)
@@ -1102,9 +1116,9 @@ private struct LiquidHorizontalTank: View {
 
         VStack(alignment: .leading, spacing: 3) {
             if metaOutsideAbove {
-                HStack(spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(label)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LiquidMetaTypography.labelFont)
                         .foregroundStyle(isLow ? numeralColor : LiquidPalette.secondaryInk(for: colorScheme))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1113,8 +1127,8 @@ private struct LiquidHorizontalTank: View {
 
                     if !countdown.isEmpty {
                         Text(countdown)
-                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                            .foregroundStyle(isLow ? numeralColor.opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
+                            .font(LiquidMetaTypography.countdownFont)
+                            .foregroundStyle(LiquidPalette.countdownInk(for: colorScheme, isLow: isLow, lowColor: numeralColor))
                             .lineLimit(1)
                     }
                 }
@@ -1293,9 +1307,9 @@ private struct LiquidDualTileTank: View {
         let alignPercentLeading = !isDimmed && fraction > 0.005 && (pace?.expectedFraction ?? 0) > 0.55
 
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(label)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LiquidMetaTypography.labelFont)
                     .foregroundStyle(isLow ? numeralColor : LiquidPalette.secondaryInk(for: colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1304,8 +1318,8 @@ private struct LiquidDualTileTank: View {
 
                 if !countdown.isEmpty {
                     Text(countdown)
-                        .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                        .foregroundStyle(isLow ? numeralColor.opacity(0.8) : LiquidPalette.tertiaryInk(for: colorScheme))
+                        .font(LiquidMetaTypography.countdownFont)
+                        .foregroundStyle(LiquidPalette.countdownInk(for: colorScheme, isLow: isLow, lowColor: numeralColor))
                         .lineLimit(1)
                 }
             }
@@ -1620,7 +1634,8 @@ private struct LiquidCardHeader: View {
     let threshold: Double
     let now: Date
     let compact: Bool
-    var trailingMeta: String? = nil
+    var trailingMetaLabel: String? = nil
+    var trailingMetaCountdown: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1652,11 +1667,20 @@ private struct LiquidCardHeader: View {
         if let snapshot {
             switch snapshot.health {
             case .live:
-                if let trailingMeta, !trailingMeta.isEmpty {
-                    Text(trailingMeta)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
-                        .lineLimit(1)
+                if let label = trailingMetaLabel, !label.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(label)
+                            .font(LiquidMetaTypography.labelFont)
+                            .foregroundStyle(LiquidPalette.secondaryInk(for: colorScheme))
+                            .lineLimit(1)
+
+                        if let countdown = trailingMetaCountdown, !countdown.isEmpty {
+                            Text("· \(countdown)")
+                                .font(LiquidMetaTypography.countdownFont)
+                                .foregroundStyle(LiquidPalette.tertiaryInk(for: colorScheme))
+                                .lineLimit(1)
+                        }
+                    }
                 }
             case .cached(let reason):
                 Text("\(reason) · \(DurationFormatter.relativeAge(since: snapshot.fetchedAt, now: now))")
